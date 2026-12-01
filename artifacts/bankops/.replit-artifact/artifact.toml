@@ -1,0 +1,28 @@
+kind = "web"
+previewPath = "/"
+title = "BankOps AI"
+description = "Synthetic ACH exception investigations with specialist AI agents, deterministic policy controls, human approvals and simulated resolutions."
+version = "1.0.0"
+id = "artifacts/bankops"
+router = "path"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 23872
+
+[services.development]
+run = "pnpm --filter @workspace/bankops run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/bankops", "run", "build" ]
+serve = "static"
+publicDir = "artifacts/bankops/dist/public"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "23872"
+BASE_PATH = "/"
