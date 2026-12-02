@@ -86,6 +86,15 @@ class ApprovalInput(Contract):
 class ExecutionInput(Contract):
     idempotency_key: str = Field(min_length=8, max_length=200)
 
+class DemoResetInput(Contract):
+    confirm: Literal[True]
+
+class DemoResetResult(Contract):
+    reset: bool
+    payments_reset: int
+    cases_removed: int
+    message: str
+
 class RecommendationInput(Contract):
     action: Action
     rationale: str = Field(min_length=1, max_length=4000)

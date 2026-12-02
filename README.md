@@ -72,7 +72,7 @@ Rules are maintained in plain code (`policy.py`) and listed as reference records
 
 `POST /api/v1/resolutions/{id}/execute` requires an `idempotency_key`. A PostgreSQL row lock serializes competing calls to the same resolution; status, key, simulated outcome and audit event commit in one transaction. Repeating the original key returns the same result without another execution event. Another key for an already executed resolution returns 409. Keys are unique across resolutions.
 
-Application code appends audit events for investigation creation, state changes, agent start/completion/failure, policy decisions, human decisions and execution. There is no update/delete audit API, and SQLAlchemy model guards reject ORM updates/deletes to audit events. This is application-level append-only enforcement, **not a tamper-proof external ledger or a claim that a database administrator cannot edit data**.
+Application code appends audit events for investigation creation, state changes, agent start/completion/failure, policy decisions, human decisions and execution. During a case's lifetime there is no update/delete audit API, and SQLAlchemy model guards reject ORM updates/deletes to audit events. The explicitly confirmed **Reset demo** operation is the one intentional exception: it clears all demo case history so scenarios can be replayed. This is application-level append-only enforcement between resets, **not a tamper-proof external ledger or a claim that a database administrator cannot edit data**.
 
 On restart, interrupted running investigations are marked `FAILED` with a recovery event, never automatically executed. This demo uses in-process background work, not a durable distributed job queue.
 
@@ -93,6 +93,7 @@ Mock banking and operations endpoints under `/api/v1`:
 - `GET /accounts/{id}/transactions`, `GET /accounts/{id}/risk-signals`
 - `GET /accounts/{id}/customer`
 - `GET /dashboard`
+- `POST /demo/reset` with `{"confirm":true}` after confirming in the dashboard. Deletes every investigation, run, finding, resolution, approval and audit event, then restores the original seeded payment details and sets every payment to `OPEN`. It preserves synthetic customers, accounts, transactions and risk signals. The reset waits for active investigations to finish.
 - `POST /investigations` with `{"payment_id":"PAY-10482"}`
 - `POST /investigations/batch` to investigate all open cases
 - `GET /investigations/{id}`, `/timeline`, `/audit`
@@ -147,6 +148,16 @@ Type/syntax checks:
 pnpm --filter @workspace/bankops run typecheck
 uv run python -m compileall -q artifacts/api-server/bankops
 ```
+
+## Running tests
+
+Run the backend regression suite with:
+
+```sh
+uv run pytest
+```
+
+Tests create a temporary, uniquely named PostgreSQL schema and drop it afterward; they do not use or reset the demo's live data. Agent model responses and tool selection are stubbed, so the test suite never calls the real LLM or incurs AI usage. `DATABASE_URL` must point to a PostgreSQL database where the test user can create and drop schemas.
 
 ## Deliberate demo limitations
 

@@ -4,14 +4,14 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, APIRouter, BackgroundTasks, HTTPException, Request
 from fastapi.responses import FileResponse
-from sqlalchemy import select, func
+from sqlalchemy import select, func, delete, update
 from .models import (Session, Customer, Account, Payment, Transaction, RiskSignal,
-                     Investigation, AgentRun, Resolution, Approval, uid, now)
-from .schemas import InvestigationInput, ApprovalInput, ExecutionInput, RecommendationInput
-from .seed import seed
+                     Investigation, AgentRun, Finding, Resolution, Approval, AuditEvent, uid, now)
+from .schemas import InvestigationInput, ApprovalInput, ExecutionInput, RecommendationInput, DemoResetInput, DemoResetResult
+from .seed import seed, PAYMENT_ROWS, payment_seed_data
 from .service import require, audit, transition, payment_view, investigation_view, audit_view, runs_view
 from .policy import evaluate, permitted_action
-from .runtime import run_investigation
+from .runtime import run_investigation, demo_lifecycle_lock
 
 ANALYST = "Morgan Chen"
 
@@ -55,6 +55,36 @@ def dashboard():
                     {"payment_id":"PAY-10482","title":"Insufficient available funds","description":"$2,500 debit · $1,800 available · $2,500 hold. Notify, never auto-retry."},
                     {"payment_id":"PAY-10491","title":"Risk restriction","description":"$8,200 credit · account restriction. Remediation blocked; risk escalation."},
                     {"payment_id":"PAY-10503","title":"Safe processor retry","description":"Verified timeout · not settled · unique reference. Approve, then simulate retry."}]}
+
+@api.post("/demo/reset", response_model=DemoResetResult)
+async def reset_demo(body: DemoResetInput):
+    # Wait for active LangGraph runs; a reset must not race an agent persistence step.
+    async with demo_lifecycle_lock:
+        with Session.begin() as db:
+            payments=list(db.scalars(select(Payment).order_by(Payment.id).with_for_update()))
+            investigations=list(db.scalars(select(Investigation).order_by(Investigation.id).with_for_update()))
+            inv_ids=[inv.id for inv in investigations]
+            if inv_ids:
+                # Explicit demo reset is the sole supported deletion path for audit history.
+                db.execute(delete(AuditEvent).where(AuditEvent.investigation_id.in_(inv_ids)))
+                db.execute(delete(Approval).where(Approval.resolution_id.in_(
+                    select(Resolution.id).where(Resolution.investigation_id.in_(inv_ids)))))
+                db.execute(delete(Resolution).where(Resolution.investigation_id.in_(inv_ids)))
+                db.execute(delete(Finding).where(Finding.investigation_id.in_(inv_ids)))
+                db.execute(delete(AgentRun).where(AgentRun.investigation_id.in_(inv_ids)))
+                db.execute(delete(Investigation).where(Investigation.id.in_(inv_ids)))
+            by_id={row[0]:row for row in PAYMENT_ROWS}
+            for p in payments:
+                p.status="OPEN"
+                row=by_id.get(p.id)
+                if row:
+                    _, account_index, amount, _, code, _ = row
+                    p.account_id=f"ACC-{2001+account_index}"
+                    p.amount=amount
+                    p.data=payment_seed_data(code,p.id)
+            db.flush()
+            return DemoResetResult(reset=True,payments_reset=len(payments),cases_removed=len(investigations),
+                message="Synthetic demo data restored. All payments are OPEN; investigation history was cleared.")
 
 @api.get("/payments")
 def payments():

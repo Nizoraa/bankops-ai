@@ -11,6 +11,7 @@ from .agents.orchestrator import build_graph, completion
 
 logger = logging.getLogger("bankops")
 case_limiter = asyncio.Semaphore(2)
+demo_lifecycle_lock = asyncio.Lock()
 
 def persist(iid, state):
     with Session.begin() as db:
@@ -81,7 +82,7 @@ async def execute_graph(app, initial):
     return await build_graph(instrument).ainvoke(initial)
 
 async def run_investigation(app, iid):
-    async with case_limiter:
+    async with demo_lifecycle_lock, case_limiter:
         try:
             with Session() as db:
                 inv = require(db, Investigation, iid)

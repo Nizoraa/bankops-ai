@@ -27,6 +27,22 @@ export const GetDashboardResponse = zod.object({
 })
 
 
+/**
+ * Deletes demo investigation history and restores all synthetic payment records to their initial state.
+ * @summary Reset the synthetic demo
+ */
+export const ResetDemoBody = zod.object({
+  "confirm": zod.literal(true)
+})
+
+export const ResetDemoResponse = zod.object({
+  "reset": zod.boolean(),
+  "payments_reset": zod.int(),
+  "cases_removed": zod.int(),
+  "message": zod.string()
+})
+
+
 export const ListPaymentsResponseItem = zod.object({
   "id": zod.string(),
   "customer_name": zod.string(),

@@ -1,10 +1,10 @@
 import { useMemo, useState } from "react";
 import { Link, useLocation } from "wouter";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, Loader2, PlayCircle, RefreshCw, Search, Zap } from "lucide-react";
+import { ArrowRight, Loader2, PlayCircle, RefreshCw, Search, Zap, RotateCcw } from "lucide-react";
 import {
   useGetDashboard, getGetDashboardQueryKey, useListPayments, getListPaymentsQueryKey,
-  useStartInvestigation, useInvestigateAll, getGetPaymentQueryKey,
+  useStartInvestigation, useInvestigateAll, getGetPaymentQueryKey, useResetDemo,
 } from "@workspace/api-client-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,6 +14,10 @@ import { useToast } from "@/hooks/use-toast";
 import { ConfidenceBar, Panel, StatusPill } from "@/components/shell";
 import { errMsg, fmtMoney, isOpenish, label, norm, pct, statusTone } from "@/lib/ops";
 import { cn } from "@/lib/utils";
+import {
+  AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 
 const COUNT_KEYS = [
   { k: "open", t: "Open", hint: "Untouched returns" },
@@ -31,11 +35,13 @@ export default function Queue() {
   const [status, setStatus] = useState("all");
   const [ach, setAch] = useState("all");
   const [pendingId, setPendingId] = useState<string | null>(null);
+  const [resetOpen, setResetOpen] = useState(false);
 
   const dash = useGetDashboard({ query: { refetchInterval: 2500, queryKey: getGetDashboardQueryKey() } });
   const pays = useListPayments({ query: { refetchInterval: 2500, queryKey: getListPaymentsQueryKey() } });
   const start = useStartInvestigation();
   const all = useInvestigateAll();
+  const reset = useResetDemo();
 
   const invalidate = (pid?: string) => {
     qc.invalidateQueries({ queryKey: getGetDashboardQueryKey() });
@@ -74,17 +80,21 @@ export default function Queue() {
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-end gap-4">
-        <div>
+        <div className="min-w-0">
           <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-muted-foreground">Exception queue · NACHA returns</p>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight md:text-3xl">Every return explained. Nothing moves without you.</h1>
         </div>
-        <div className="ml-auto flex items-center gap-3">
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-3">
           {dash.data && (
             <div className="text-right" data-testid="text-total">
               <div className="font-mono text-lg font-semibold tnum">{fmtMoney(dash.data.total_amount)}</div>
               <div className="text-[11px] text-muted-foreground">{dash.data.total_exceptions} synthetic exceptions in queue</div>
             </div>
           )}
+          <Button variant="outline" data-testid="button-reset-demo" disabled={reset.isPending} onClick={() => setResetOpen(true)}>
+            {reset.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />}
+            Reset demo
+          </Button>
           <Button data-testid="button-investigate-all" disabled={all.isPending || openCount === 0} onClick={() => all.mutate(undefined, {
             onSuccess: (r) => { invalidate(); toast({ title: `${r.started} investigations started`, description: "Agents will pause at approval for each case." }); },
             onError: (e) => toast({ variant: "destructive", title: "Batch failed", description: errMsg(e) }),
@@ -94,6 +104,37 @@ export default function Queue() {
           </Button>
         </div>
       </div>
+
+      <AlertDialog open={resetOpen} onOpenChange={(open) => !reset.isPending && setResetOpen(open)}>
+        <AlertDialogContent data-testid="dialog-reset-demo">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Reset the synthetic demo?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This permanently clears every investigation, agent run, finding, resolution, approval and audit event in this demo. All 15 synthetic payments will return to OPEN with their original seed values. This cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {reset.error && <p role="alert" className="text-sm text-destructive">{errMsg(reset.error)}</p>}
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={reset.isPending}>Cancel</AlertDialogCancel>
+            <Button
+              variant="destructive"
+              data-testid="button-confirm-reset-demo"
+              disabled={reset.isPending}
+              onClick={() => reset.mutate({ data: { confirm: true } }, {
+                onSuccess: async (result) => {
+                  await qc.invalidateQueries();
+                  setResetOpen(false);
+                  toast({ title: "Demo reset", description: `${result.payments_reset} synthetic payments restored to OPEN. Previous case history was cleared.` });
+                },
+                onError: (error) => toast({ variant: "destructive", title: "Reset failed", description: errMsg(error) }),
+              })}
+            >
+              {reset.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />}
+              Reset all demo data
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <div className="grid grid-cols-2 gap-px overflow-hidden rounded-md border border-border bg-border sm:grid-cols-5">
         {COUNT_KEYS.map((c, i) => {

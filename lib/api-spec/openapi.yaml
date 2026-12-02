@@ -24,6 +24,22 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Dashboard'}
+  /v1/demo/reset:
+    post:
+      operationId: resetDemo
+      summary: Reset the synthetic demo
+      description: Deletes demo investigation history and restores all synthetic payment records to their initial state.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DemoResetInput'}
+      responses:
+        '200':
+          description: Demo reset
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DemoResetResult'}
   /v1/payments:
     get:
       operationId: listPayments
@@ -189,6 +205,20 @@ components:
       required: [started]
       properties:
         started: {type: integer}
+    DemoResetInput:
+      type: object
+      required: [confirm]
+      additionalProperties: false
+      properties:
+        confirm: {type: boolean, const: true}
+    DemoResetResult:
+      type: object
+      required: [reset, payments_reset, cases_removed, message]
+      properties:
+        reset: {type: boolean}
+        payments_reset: {type: integer}
+        cases_removed: {type: integer}
+        message: {type: string}
     ApprovalInput:
       type: object
       required: [approved, comment]

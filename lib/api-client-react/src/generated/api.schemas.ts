@@ -59,6 +59,18 @@ export interface BatchResult {
   started: number;
 }
 
+export const DemoResetInputValue = {
+  confirm: true,
+} as const;
+export type DemoResetInput = typeof DemoResetInputValue;
+
+export interface DemoResetResult {
+  reset: boolean;
+  payments_reset: number;
+  cases_removed: number;
+  message: string;
+}
+
 export interface ApprovalInput {
   approved: boolean;
   /** @maxLength 2000 */

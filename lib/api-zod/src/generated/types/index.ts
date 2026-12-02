@@ -14,6 +14,8 @@ export * from './auditEventDetails';
 export * from './batchResult';
 export * from './dashboard';
 export * from './dashboardCounts';
+export * from './demoResetInput';
+export * from './demoResetResult';
 export * from './evidence';
 export * from './executionInput';
 export * from './healthStatus';

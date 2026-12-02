@@ -15,7 +15,7 @@ run = "pnpm --filter @workspace/api-server run dev"
 [services.production]
 
 [services.production.build]
-args = ["uv", "sync", "--frozen"]
+args = ["uv", "sync", "--frozen", "--no-dev"]
 
 [services.production.run]
 args = ["uv", "run", "python", "artifacts/api-server/run.py"]
