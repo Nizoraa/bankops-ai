@@ -1,3 +1,7 @@
+import asyncio
+import threading
+import time
+
 import pytest
 from sqlalchemy import select
 
@@ -6,6 +10,28 @@ from bankops.policy import evaluate, permitted_action
 from bankops.schemas import InvestigationOutput
 from bankops.agents.investigation import run as run_investigation_agent
 from bankops.seed import PAYMENT_ROWS
+
+
+def wait_for_case(client, investigation_id, timeout=4):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        response = client.get(f"/api/v1/investigations/{investigation_id}")
+        assert response.status_code == 200, response.text
+        case = response.json()
+        if case["status"] != "INVESTIGATING":
+            return case
+        time.sleep(0.01)
+    raise AssertionError(f"Investigation {investigation_id} did not reach a terminal review state")
+
+
+def assert_demo_tables_empty(Session):
+    with Session() as db:
+        assert db.scalar(select(Investigation.id).limit(1)) is None
+        assert db.scalar(select(AgentRun.id).limit(1)) is None
+        assert db.scalar(select(Finding.id).limit(1)) is None
+        assert db.scalar(select(Resolution.id).limit(1)) is None
+        assert db.scalar(select(Approval.id).limit(1)) is None
+        assert db.scalar(select(AuditEvent.id).limit(1)) is None
 
 
 @pytest.mark.parametrize(
@@ -61,7 +87,7 @@ def test_pay_10482_insufficient_funds_awaits_approval_and_never_retries(demo):
     client, _ = demo
     response = client.post("/api/v1/investigations", json={"payment_id": "PAY-10482"})
     assert response.status_code == 200, response.text
-    result = client.get(f"/api/v1/investigations/{response.json()['id']}").json()
+    result = wait_for_case(client, response.json()["id"])
     assert result["status"] == "AWAITING_APPROVAL"
     assert result["root_cause"]["classification"] == "INSUFFICIENT_FUNDS"
     assert result["resolution"]["action"] == "CUSTOMER_NOTIFICATION"
@@ -77,7 +103,7 @@ def test_pay_10491_escalates_and_refuses_approval(demo):
     client, _ = demo
     response = client.post("/api/v1/investigations", json={"payment_id": "PAY-10491"})
     assert response.status_code == 200, response.text
-    result = client.get(f"/api/v1/investigations/{response.json()['id']}").json()
+    result = wait_for_case(client, response.json()["id"])
     assert result["status"] == "ESCALATED"
     assert result["resolution"]["action"] == "ESCALATE"
     assert result["resolution"]["policy_check"]["allowed"] is False
@@ -92,7 +118,7 @@ def test_pay_10503_approve_simulate_resolve_and_enforce_idempotency(demo):
     client, _ = demo
     response = client.post("/api/v1/investigations", json={"payment_id": "PAY-10503"})
     assert response.status_code == 200, response.text
-    result = client.get(f"/api/v1/investigations/{response.json()['id']}").json()
+    result = wait_for_case(client, response.json()["id"])
     resolution_id = result["resolution"]["id"]
     assert result["status"] == "AWAITING_APPROVAL"
     assert result["resolution"]["action"] == "RETRY_PAYMENT"
@@ -176,7 +202,7 @@ def test_investigation_agent_fetches_all_required_evidence_with_partial_tool_sel
 def test_audit_events_cover_each_state_transition_and_are_append_only(demo):
     client, Session = demo
     response = client.post("/api/v1/investigations", json={"payment_id": "PAY-10503"})
-    result = client.get(f"/api/v1/investigations/{response.json()['id']}").json()
+    result = wait_for_case(client, response.json()["id"])
     resolution_id = result["resolution"]["id"]
     client.post(
         f"/api/v1/resolutions/{resolution_id}/approve",
@@ -223,10 +249,121 @@ def test_reset_demo_clears_case_history_and_restores_original_payments(demo):
     assert by_id["PAY-10491"]["return_code"] == "RESTRICTED"
     assert by_id["PAY-10503"]["amount"] == 3750
     assert by_id["PAY-10503"]["return_code"] == "TIMEOUT"
-    with Session() as db:
-        assert db.scalar(select(Investigation.id).limit(1)) is None
-        assert db.scalar(select(AgentRun.id).limit(1)) is None
-        assert db.scalar(select(Finding.id).limit(1)) is None
-        assert db.scalar(select(Resolution.id).limit(1)) is None
-        assert db.scalar(select(Approval.id).limit(1)) is None
-        assert db.scalar(select(AuditEvent.id).limit(1)) is None
+    assert_demo_tables_empty(Session)
+
+
+def test_reset_cancels_single_slow_investigation_without_late_writes(demo, monkeypatch):
+    client, Session = demo
+    from bankops.agents import investigation as investigation_module
+
+    entered = threading.Event()
+    late_result_returned = threading.Event()
+
+    async def slow_model(names):
+        entered.set()
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            # Model the provider finishing despite cancellation being requested.
+            await asyncio.sleep(0.2)
+            late_result_returned.set()
+            return ["get_payment_details"]
+
+    monkeypatch.setattr(investigation_module, "choose_tools", slow_model)
+    started = client.post("/api/v1/investigations", json={"payment_id": "PAY-10482"})
+    assert started.status_code == 200, started.text
+    assert entered.wait(2), "slow stub was never entered"
+
+    before = time.monotonic()
+    reset = client.post("/api/v1/demo/reset", json={"confirm": True})
+    elapsed = time.monotonic() - before
+    assert reset.status_code == 200, reset.text
+    assert elapsed < 1.0, f"reset waited {elapsed:.2f}s for a slow agent"
+    assert late_result_returned.wait(2), "the deliberately late model result did not return"
+    time.sleep(0.05)
+
+    payments = client.get("/api/v1/payments").json()
+    assert len(payments) == len(PAYMENT_ROWS)
+    assert all(p["status"] == "OPEN" and p["investigation_id"] is None for p in payments)
+    assert_demo_tables_empty(Session)
+
+
+def test_reset_cancels_slow_investigate_all_batch_without_late_writes(demo, monkeypatch):
+    client, Session = demo
+    from bankops.agents import investigation as investigation_module
+
+    lock = threading.Lock()
+    entered = 0
+    both_entered = threading.Event()
+    late_returns = 0
+    all_late_returns = threading.Event()
+
+    async def slow_model(names):
+        nonlocal entered, late_returns
+        with lock:
+            entered += 1
+            if entered >= 2:
+                both_entered.set()
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.2)
+            with lock:
+                late_returns += 1
+                if late_returns >= 2:
+                    all_late_returns.set()
+            return ["get_payment_details"]
+
+    monkeypatch.setattr(investigation_module, "choose_tools", slow_model)
+    batch = client.post("/api/v1/investigations/batch")
+    assert batch.status_code == 200, batch.text
+    assert batch.json()["started"] == len(PAYMENT_ROWS)
+    assert both_entered.wait(2), "batch did not start two investigations concurrently"
+
+    before = time.monotonic()
+    reset = client.post("/api/v1/demo/reset", json={"confirm": True})
+    elapsed = time.monotonic() - before
+    assert reset.status_code == 200, reset.text
+    assert elapsed < 1.0, f"batch reset waited {elapsed:.2f}s for slow agents"
+    assert all_late_returns.wait(2), "cancelled batch model calls did not return late"
+    time.sleep(0.05)
+
+    payments = client.get("/api/v1/payments").json()
+    assert len(payments) == len(PAYMENT_ROWS)
+    assert all(p["status"] == "OPEN" and p["investigation_id"] is None for p in payments)
+    assert_demo_tables_empty(Session)
+
+
+def test_two_investigations_run_at_the_same_time(demo, monkeypatch):
+    client, _ = demo
+    from bankops.agents import investigation as investigation_module
+
+    lock = threading.Lock()
+    active = 0
+    maximum_active = 0
+    both_entered = threading.Event()
+
+    async def slow_model(names):
+        nonlocal active, maximum_active
+        with lock:
+            active += 1
+            maximum_active = max(maximum_active, active)
+            if active >= 2:
+                both_entered.set()
+        try:
+            await asyncio.sleep(0.2)
+        finally:
+            with lock:
+                active -= 1
+        return ["get_payment_details"]
+
+    monkeypatch.setattr(investigation_module, "choose_tools", slow_model)
+    first = client.post("/api/v1/investigations", json={"payment_id": "PAY-10482"})
+    second = client.post("/api/v1/investigations", json={"payment_id": "PAY-10491"})
+    assert first.status_code == second.status_code == 200
+    assert both_entered.wait(2), "investigations were serialized instead of running concurrently"
+
+    for response in (first, second):
+        result = wait_for_case(client, response.json()["id"])
+        assert result["status"] in {"AWAITING_APPROVAL", "ESCALATED"}
+    assert maximum_active >= 2

@@ -1,8 +1,7 @@
-import asyncio
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
-from fastapi import FastAPI, APIRouter, BackgroundTasks, HTTPException, Request
+from fastapi import FastAPI, APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 from sqlalchemy import select, func, delete, update
 from .models import (Session, Customer, Account, Payment, Transaction, RiskSignal,
@@ -11,7 +10,7 @@ from .schemas import InvestigationInput, ApprovalInput, ExecutionInput, Recommen
 from .seed import seed, PAYMENT_ROWS, payment_seed_data
 from .service import require, audit, transition, payment_view, investigation_view, audit_view, runs_view
 from .policy import evaluate, permitted_action
-from .runtime import run_investigation, demo_lifecycle_lock
+from . import runtime
 
 ANALYST = "Morgan Chen"
 
@@ -32,6 +31,14 @@ app = FastAPI(title="BankOps AI — Synthetic Banking API",version="1.0.0",
               description="DEMO ENVIRONMENT. Synthetic data only. No real banking connections or money movement.",
               docs_url="/docs",lifespan=lifespan)
 api = APIRouter(prefix="/api/v1")
+
+@contextmanager
+def guarded_write():
+    try:
+        with runtime.guarded_transaction(Session) as db:
+            yield db
+    except runtime.DemoResetInProgress:
+        raise HTTPException(409,"Demo reset is in progress; retry this operation when it completes")
 
 @app.middleware("http")
 async def demo_headers(request: Request, call_next):
@@ -58,33 +65,43 @@ def dashboard():
 
 @api.post("/demo/reset", response_model=DemoResetResult)
 async def reset_demo(body: DemoResetInput):
-    # Wait for active LangGraph runs; a reset must not race an agent persistence step.
-    async with demo_lifecycle_lock:
-        with Session.begin() as db:
-            payments=list(db.scalars(select(Payment).order_by(Payment.id).with_for_update()))
-            investigations=list(db.scalars(select(Investigation).order_by(Investigation.id).with_for_update()))
-            inv_ids=[inv.id for inv in investigations]
-            if inv_ids:
-                # Explicit demo reset is the sole supported deletion path for audit history.
-                db.execute(delete(AuditEvent).where(AuditEvent.investigation_id.in_(inv_ids)))
-                db.execute(delete(Approval).where(Approval.resolution_id.in_(
-                    select(Resolution.id).where(Resolution.investigation_id.in_(inv_ids)))))
-                db.execute(delete(Resolution).where(Resolution.investigation_id.in_(inv_ids)))
-                db.execute(delete(Finding).where(Finding.investigation_id.in_(inv_ids)))
-                db.execute(delete(AgentRun).where(AgentRun.investigation_id.in_(inv_ids)))
-                db.execute(delete(Investigation).where(Investigation.id.in_(inv_ids)))
-            by_id={row[0]:row for row in PAYMENT_ROWS}
-            for p in payments:
-                p.status="OPEN"
-                row=by_id.get(p.id)
-                if row:
-                    _, account_index, amount, _, code, _ = row
-                    p.account_id=f"ACC-{2001+account_index}"
-                    p.amount=amount
-                    p.data=payment_seed_data(code,p.id)
-            db.flush()
-            return DemoResetResult(reset=True,payments_reset=len(payments),cases_removed=len(investigations),
-                message="Synthetic demo data restored. All payments are OPEN; investigation history was cleared.")
+    # Bump the generation before cancelling work so even an uncooperative LLM
+    # response cannot persist after this point.
+    try:
+        runtime.begin_reset()
+    except runtime.DemoResetInProgress:
+        raise HTTPException(409,"A demo reset is already in progress")
+    try:
+        await runtime.cancel_active_tasks()
+        with runtime.database_write_lock:
+            with Session.begin() as db:
+                payments=list(db.scalars(select(Payment).order_by(Payment.id).with_for_update()))
+                investigations=list(db.scalars(select(Investigation).order_by(Investigation.id).with_for_update()))
+                inv_ids=[inv.id for inv in investigations]
+                if inv_ids:
+                    # Explicit demo reset is the sole supported deletion path for audit history.
+                    db.execute(delete(AuditEvent).where(AuditEvent.investigation_id.in_(inv_ids)))
+                    db.execute(delete(Approval).where(Approval.resolution_id.in_(
+                        select(Resolution.id).where(Resolution.investigation_id.in_(inv_ids)))))
+                    db.execute(delete(Resolution).where(Resolution.investigation_id.in_(inv_ids)))
+                    db.execute(delete(Finding).where(Finding.investigation_id.in_(inv_ids)))
+                    db.execute(delete(AgentRun).where(AgentRun.investigation_id.in_(inv_ids)))
+                    db.execute(delete(Investigation).where(Investigation.id.in_(inv_ids)))
+                by_id={row[0]:row for row in PAYMENT_ROWS}
+                for p in payments:
+                    p.status="OPEN"
+                    row=by_id.get(p.id)
+                    if row:
+                        _, account_index, amount, _, code, _ = row
+                        p.account_id=f"ACC-{2001+account_index}"
+                        p.amount=amount
+                        p.data=payment_seed_data(code,p.id)
+                db.flush()
+                result=DemoResetResult(reset=True,payments_reset=len(payments),cases_removed=len(investigations),
+                    message="Synthetic demo data restored. All payments are OPEN; investigation history was cleared.")
+        return result
+    finally:
+        runtime.finish_reset()
 
 @api.get("/payments")
 def payments():
@@ -159,26 +176,25 @@ def start_case(db, payment_id):
     return inv,True
 
 @api.post("/investigations")
-def start(body: InvestigationInput, background: BackgroundTasks):
-    with Session.begin() as db:
+async def start(body: InvestigationInput):
+    with guarded_write() as db:
         inv,created=start_case(db,body.payment_id)
         result=investigation_view(db,inv)
     if created:
-        background.add_task(run_investigation,app,inv.id)
+        runtime.schedule_investigation(app,inv.id)
     return result
 
 @api.post("/investigations/batch")
-def start_all(background: BackgroundTasks):
-    with Session.begin() as db:
+async def start_all():
+    with guarded_write() as db:
         ids=list(db.scalars(select(Payment.id).where(Payment.status=="OPEN").order_by(Payment.id)))
         started=[]
         for pid in ids:
             inv,created=start_case(db,pid)
             if created:
                 started.append(inv.id)
-    async def batch():
-        await asyncio.gather(*(run_investigation(app,iid) for iid in started))
-    background.add_task(batch)
+    if started:
+        runtime.schedule_batch(app,started)
     return {"started":len(started)}
 
 @api.get("/investigations/{id}")
@@ -208,7 +224,7 @@ def fresh_policy(db, inv):
 @api.post("/investigations/{id}/recommendations")
 def recommendations(id: str, body: RecommendationInput):
     # Public callers may not inject an uninvestigated action or modify approved recommendations.
-    with Session.begin() as db:
+    with guarded_write() as db:
         inv=db.scalar(select(Investigation).where(Investigation.id==id).with_for_update())
         if not inv:
             raise HTTPException(404,"Investigation not found")
@@ -226,7 +242,7 @@ def recommendations(id: str, body: RecommendationInput):
 
 @api.post("/resolutions/{id}/approve")
 def approve(id: str, body: ApprovalInput):
-    with Session.begin() as db:
+    with guarded_write() as db:
         r=db.scalar(select(Resolution).where(Resolution.id==id).with_for_update())
         if not r:
             raise HTTPException(404,"Resolution not found")
@@ -249,7 +265,7 @@ def approve(id: str, body: ApprovalInput):
 
 @api.post("/resolutions/{id}/execute")
 def execute(id: str, body: ExecutionInput):
-    with Session.begin() as db:
+    with guarded_write() as db:
         r=db.scalar(select(Resolution).where(Resolution.id==id).with_for_update())
         if not r:
             raise HTTPException(404,"Resolution not found")

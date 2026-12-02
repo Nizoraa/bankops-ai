@@ -93,7 +93,7 @@ Mock banking and operations endpoints under `/api/v1`:
 - `GET /accounts/{id}/transactions`, `GET /accounts/{id}/risk-signals`
 - `GET /accounts/{id}/customer`
 - `GET /dashboard`
-- `POST /demo/reset` with `{"confirm":true}` after confirming in the dashboard. Deletes every investigation, run, finding, resolution, approval and audit event, then restores the original seeded payment details and sets every payment to `OPEN`. It preserves synthetic customers, accounts, transactions and risk signals. The reset waits for active investigations to finish.
+- `POST /demo/reset` with `{"confirm":true}` after confirming in the dashboard. Cancels active and queued investigations, deletes every investigation, run, finding, resolution, approval and audit event, then restores the original seeded payment details and sets every payment to `OPEN`. It preserves synthetic customers, accounts, transactions and risk signals. A reset generation prevents any late model response from writing into the fresh demo.
 - `POST /investigations` with `{"payment_id":"PAY-10482"}`
 - `POST /investigations/batch` to investigate all open cases
 - `GET /investigations/{id}`, `/timeline`, `/audit`
@@ -101,7 +101,7 @@ Mock banking and operations endpoints under `/api/v1`:
 - `POST /resolutions/{id}/approve` with `{"approved":true,"comment":"Reviewed synthetic evidence"}`
 - `POST /resolutions/{id}/execute` with `{"idempotency_key":"a-stable-unique-key"}`
 
-Specialists retrieve banking information through allowlisted tool functions calling these mock endpoints using HTTPX's in-process ASGI transport. Specialist modules have no SQLAlchemy imports or database access; the orchestrator's surrounding application services own persistence.
+Specialists retrieve banking information through allowlisted tool functions calling these mock endpoints using HTTPX's in-process ASGI transport. Specialist modules have no SQLAlchemy imports or database access; the orchestrator's surrounding application services own persistence. Up to two investigations run concurrently; the task registry includes individual runs and the batch coordinator. A short database-write lock coordinates reset with persistence and is never held across model calls.
 
 ## Run locally / in Replit
 
@@ -157,7 +157,7 @@ Run the backend regression suite with:
 uv run pytest
 ```
 
-Tests create a temporary, uniquely named PostgreSQL schema and drop it afterward; they do not use or reset the demo's live data. Agent model responses and tool selection are stubbed, so the test suite never calls the real LLM or incurs AI usage. `DATABASE_URL` must point to a PostgreSQL database where the test user can create and drop schemas.
+Tests create a temporary, uniquely named PostgreSQL schema and drop it afterward; they do not use or reset the demo's live data. Agent model responses and tool selection are stubbed, so the test suite never calls the real LLM or incurs AI usage. Slow-model tests cover prompt cancellation of single and batch investigations, rejection of late writes, and two investigations running concurrently. `DATABASE_URL` must point to a PostgreSQL database where the test user can create and drop schemas.
 
 ## Deliberate demo limitations
 

@@ -111,6 +111,7 @@ export default function Queue() {
             <AlertDialogTitle>Reset the synthetic demo?</AlertDialogTitle>
             <AlertDialogDescription>
               This permanently clears every investigation, agent run, finding, resolution, approval and audit event in this demo. All 15 synthetic payments will return to OPEN with their original seed values. This cannot be undone.
+              Any running or queued investigations will be stopped first.
             </AlertDialogDescription>
           </AlertDialogHeader>
           {reset.error && <p role="alert" className="text-sm text-destructive">{errMsg(reset.error)}</p>}
@@ -126,7 +127,7 @@ export default function Queue() {
                   setResetOpen(false);
                   toast({ title: "Demo reset", description: `${result.payments_reset} synthetic payments restored to OPEN. Previous case history was cleared.` });
                 },
-                onError: (error) => toast({ variant: "destructive", title: "Reset failed", description: errMsg(error) }),
+                onError: (error) => toast({ variant: "destructive", title: `Reset failed: ${errMsg(error)}` }),
               })}
             >
               {reset.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />}
