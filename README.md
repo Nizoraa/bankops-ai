@@ -1,0 +1,153 @@
+# BankOps AI
+
+An AI-assisted ACH exception operations **portfolio project**. All customers, accounts, payments, flags, transactions and outcomes are synthetic. **There are no bank connectors, real payment rails, email senders or money-moving integrations.**
+
+## Start here: a guided demo
+
+1. Open **BankOps AI** in Preview. Keep the amber “Demo environment, synthetic data” banner in view.
+2. Select the **Insufficient available funds** demo (`PAY-10482`), then **Start investigation** if it has not run already.
+3. Watch the agent timeline. The $2,500 ACH debit has a $4,300 ledger balance, but a $2,500 pending hold leaves only $1,800 available. Expect `INSUFFICIENT_FUNDS` and `CUSTOMER_NOTIFICATION`, **not a retry**.
+4. Read the evidence and policy reasons. Enter an analyst comment, then **Approve** or **Reject**. Approval does not execute anything.
+5. After approval, select **Execute (simulated)**. Notification is only recorded as a simulation; no email is sent. The case becomes `RESOLVED`, with approval and execution in the audit trail.
+6. Open **Risk restriction** (`PAY-10491`). This $8,200 ACH credit is blocked by a restriction. Expect `ESCALATED`; approval and execution cannot override the restriction.
+7. Open **Safe processor retry** (`PAY-10503`). The mock processor confirms a timeout, no settlement, a unique reference and no prior retries. Expect `RETRY_PAYMENT`. Approve it, then execute the simulation and inspect the audit trail.
+
+Cases persist after reload. A previously investigated demo opens at its current state; it does not reset automatically. The initial demo may already contain investigated cases from implementation smoke checks. Other synthetic cases remain available to investigate. Failed investigations can be retried without discarding their audit history.
+
+## Architecture
+
+```text
+React + TypeScript operations dashboard
+              │ HTTP /api/v1
+              ▼
+Python FastAPI modular monolith ── Pydantic boundary contracts
+  ├─ Mock banking API ──────────── SQLAlchemy ── PostgreSQL
+  ├─ Application-owned audit, approvals and execution services
+  ├─ Deterministic policy engine
+  └─ LangGraph StateGraph supervisor
+       Investigation → Payment Intelligence → Risk & Policy
+          → Root Cause → Resolution → Audit → human approval pause
+              │
+              └─ Read-only BankingTools → mock API (ASGI transport)
+```
+
+The frontend and backend belong to one product and can publish together. Development uses the existing separate frontend and API services for hot reload; these are not independently deployed agents or microservices. For a single-process production launch, FastAPI can also serve the compiled React assets and SPA routes. Swagger documentation is at **`/docs`**, with the complete runtime specification at `/openapi.json`.
+
+### Agent contracts and responsibilities
+
+Each specialist has its own module in `artifacts/api-server/bankops/agents/`. Shared input state is `InvestigationState`; all specialist outputs are Pydantic models.
+
+| Agent | Output contract | Responsibility |
+|---|---|---|
+| Payment Orchestrator | `OrchestratorOutput` | Runs LangGraph, records lifecycle, handles failures, pauses for human approval. It cannot grant financial permissions. |
+| Investigation | `InvestigationOutput` | Uses model-selected, allowlisted read-only tool calls. Mandatory evidence reads ensure payment, customer, account, balances and history are all present. Source paths and retrieval times come from code, not model invention. |
+| Payment Intelligence | `IntelligenceOutput` | Looks up R01/R02/R03/R04/R08/R29 and synthetic processor/reference errors in a static, reviewable reference table. This is not RAG. |
+| Risk & Policy | `RiskOutput` | Retrieves risk signals and produces an AI assessment. Plain-code policy independently evaluates the raw data and grants or denies eligibility. |
+| Root Cause | `RootCauseOutput` | AI classification, confidence, explanation, supporting evidence, alternatives and human-review flag. Confidence is a model assessment, not a calibrated probability. |
+| Resolution | `ResolutionOutput` | AI explains the action permitted by policy. A mismatched model action fails closed. |
+| Audit | `AuditOutput` | AI writes a human-readable summary. It cannot write, change or erase underlying audit events. |
+
+`InvestigationState` includes investigation/payment identifiers, payment/account data, transaction history, payment intelligence, risk assessment, root cause, recommendation, approval status, execution result, audit events and current status. State snapshots and agent inputs/outputs are persisted in JSONB. Durable audit records are held separately and returned with each case.
+
+### AI integration
+
+Uses Replit AI Integrations through the official OpenAI Python SDK (`gpt-5.4-mini`) with the managed base URL and credential injected by Replit. No personal API key is needed. Usage is billed to Replit credits. Structured outputs are parsed and validated by Pydantic. The SDK retries transient failures with backoff; global model concurrency is bounded to three and investigation concurrency to two. Requests have a finite timeout. Failed or refused AI output produces a visible `FAILED` case and no permission to execute; no fabricated fallback findings are substituted.
+
+### Deterministic policy and autonomy
+
+Rules are maintained in plain code (`policy.py`) and listed as reference records in `policy_rules`. The database rows document the rules; modifying them does not dynamically change the executable policy.
+
+- Active restriction, fraud or compliance flags block remediation. No override endpoint exists.
+- R01 permits customer notification only; ledger balance does not substitute for available funds.
+- Retry is permitted only for a verified processor timeout with `NOT_SETTLED`, a unique reference, zero prior retries, an active account, sufficient available funds for debits, and no blocking risk signals.
+- Closed/invalid accounts, stopped payments, unauthorized returns and duplicate references cannot be retried unchanged.
+- Data retrieval, code interpretation, diagnosis and recommendation are autonomous.
+- Every available simulated execution requires **two separate human actions**: approval and execution.
+- The API derives approver identity from the fixed demo analyst session, **Morgan Chen**. An identity supplied in an approval body is rejected.
+- Rejected cases are terminal. Restricted/authorization/uncertain cases end in escalation. Investigations pause at awaiting approval, then end in resolved/rejected/escalated/failed as applicable.
+- Reversal is not implemented or exposed; no agent can request or carry one out.
+- Policy is re-evaluated at approval **and** execution using current mock banking records.
+
+### Idempotency and audit integrity
+
+`POST /api/v1/resolutions/{id}/execute` requires an `idempotency_key`. A PostgreSQL row lock serializes competing calls to the same resolution; status, key, simulated outcome and audit event commit in one transaction. Repeating the original key returns the same result without another execution event. Another key for an already executed resolution returns 409. Keys are unique across resolutions.
+
+Application code appends audit events for investigation creation, state changes, agent start/completion/failure, policy decisions, human decisions and execution. There is no update/delete audit API, and SQLAlchemy model guards reject ORM updates/deletes to audit events. This is application-level append-only enforcement, **not a tamper-proof external ledger or a claim that a database administrator cannot edit data**.
+
+On restart, interrupted running investigations are marked `FAILED` with a recovery event, never automatically executed. This demo uses in-process background work, not a durable distributed job queue.
+
+## Data model
+
+PostgreSQL via SQLAlchemy:
+
+`customers`, `accounts`, `payments`, `transactions`, `risk_signals`, `investigations`, `agent_runs`, `findings`, `resolutions`, `approvals`, `audit_events`, `policy_rules`.
+
+Startup idempotently seeds 10 synthetic customers/accounts, five history entries per account, three risk signals, 15 payment exceptions and the policy reference. Monetary amounts use SQL numeric columns. Only last-four account identifiers are stored and shown.
+
+## API
+
+Mock banking and operations endpoints under `/api/v1`:
+
+- `GET /payments`, `GET /payments/{id}`, `GET /payments/{id}/status`
+- `GET /accounts/{id}`, `GET /accounts/{id}/balance`
+- `GET /accounts/{id}/transactions`, `GET /accounts/{id}/risk-signals`
+- `GET /accounts/{id}/customer`
+- `GET /dashboard`
+- `POST /investigations` with `{"payment_id":"PAY-10482"}`
+- `POST /investigations/batch` to investigate all open cases
+- `GET /investigations/{id}`, `/timeline`, `/audit`
+- `POST /investigations/{id}/recommendations` to review a pending, policy-permitted recommendation
+- `POST /resolutions/{id}/approve` with `{"approved":true,"comment":"Reviewed synthetic evidence"}`
+- `POST /resolutions/{id}/execute` with `{"idempotency_key":"a-stable-unique-key"}`
+
+Specialists retrieve banking information through allowlisted tool functions calling these mock endpoints using HTTPX's in-process ASGI transport. Specialist modules have no SQLAlchemy imports or database access; the orchestrator's surrounding application services own persistence.
+
+## Run locally / in Replit
+
+Requirements: Node.js/pnpm, Python 3.12 with `uv`, and PostgreSQL.
+
+Environment:
+
+- `DATABASE_URL`: managed PostgreSQL connection, supplied through Secrets.
+- `AI_INTEGRATIONS_OPENAI_BASE_URL` and `AI_INTEGRATIONS_OPENAI_API_KEY`: provisioned by Replit AI Integrations; do not commit values.
+- API `PORT` and frontend `PORT`/`BASE_PATH` are supplied by the Replit managed workflows.
+
+From the repository root:
+
+```sh
+pnpm install
+uv sync --frozen
+# Prepare a NEW DEVELOPMENT database only:
+uv run python artifacts/api-server/init_db.py
+```
+
+In Replit, run the configured **API Server** and **BankOps AI** workflows. Do not create duplicate servers.
+
+Outside Replit, start these in separate terminals:
+
+```sh
+PORT=8080 uv run python artifacts/api-server/run.py
+PORT=5173 BASE_PATH=/ pnpm --filter @workspace/bankops run dev
+```
+
+Development requires a same-origin reverse proxy routing `/api`, `/docs`, `/openapi.json` and `/redoc` to FastAPI, and other paths to Vite. Replit supplies that proxy.
+
+For a single-process launch, compile the frontend, then run FastAPI:
+
+```sh
+PORT=5173 BASE_PATH=/ pnpm --filter @workspace/bankops run build
+PORT=8080 uv run python artifacts/api-server/run.py
+```
+
+Open the FastAPI origin for the built dashboard and `/docs`. Apply schema changes explicitly in development; Replit Publish handles the managed production schema. Startup performs data seeding, **not schema migrations**.
+
+Type/syntax checks:
+
+```sh
+pnpm --filter @workspace/bankops run typecheck
+uv run python -m compileall -q artifacts/api-server/bankops
+```
+
+## Deliberate demo limitations
+
+This is not a production bank operations system. The analyst is fixed and shared, not authenticated; anyone with access to the demo can act as that demo analyst. Do not upload real banking/customer data or expose it as a real operations service. Production would require real identity/RBAC, authorization on every endpoint, durable jobs, institutional policy review, monitored connectors, calibrated model evaluations, immutable audit infrastructure and regulatory/security assessment. None of those are implied by this portfolio demo.

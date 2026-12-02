@@ -1,0 +1,1 @@
+- [Portfolio demo boundaries](portfolio-demo.md) — BankOps AI is synthetic-only; preserve the user's safety and stack requirements.

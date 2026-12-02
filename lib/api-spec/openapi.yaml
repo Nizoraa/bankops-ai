@@ -1,36 +1,279 @@
 openapi: 3.1.0
 info:
-  # Do not change the title, if the title changes, the import paths will be broken
   title: Api
-  version: 0.1.0
-  description: API specification
+  version: 1.0.0
+  description: BankOps AI synthetic payment operations
 servers:
   - url: /api
-    description: Base API path
-tags:
-  - name: health
-    description: Health operations
 paths:
   /healthz:
     get:
       operationId: healthCheck
-      tags: [health]
-      summary: Health check
-      description: Returns server health status
       responses:
-        "200":
-          description: Healthy
+        '200':
+          description: Health
           content:
             application/json:
-              schema:
-                $ref: "#/components/schemas/HealthStatus"
+              schema: {$ref: '#/components/schemas/HealthStatus'}
+  /v1/dashboard:
+    get:
+      operationId: getDashboard
+      responses:
+        '200':
+          description: Overview
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Dashboard'}
+  /v1/payments:
+    get:
+      operationId: listPayments
+      responses:
+        '200':
+          description: Exception queue
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/Payment'}}
+  /v1/payments/{id}:
+    parameters:
+      - {$ref: '#/components/parameters/Id'}
+    get:
+      operationId: getPayment
+      responses:
+        '200':
+          description: Payment
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Payment'}
+  /v1/investigations:
+    post:
+      operationId: startInvestigation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/InvestigationInput'}
+      responses:
+        '200':
+          description: Started or existing
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Investigation'}
+  /v1/investigations/batch:
+    post:
+      operationId: investigateAll
+      responses:
+        '200':
+          description: Started open cases
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BatchResult'}
+  /v1/investigations/{id}:
+    parameters:
+      - {$ref: '#/components/parameters/Id'}
+    get:
+      operationId: getInvestigation
+      responses:
+        '200':
+          description: Investigation
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Investigation'}
+  /v1/investigations/{id}/timeline:
+    parameters:
+      - {$ref: '#/components/parameters/Id'}
+    get:
+      operationId: getTimeline
+      responses:
+        '200':
+          description: Agent runs
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/AgentRun'}}
+  /v1/investigations/{id}/audit:
+    parameters:
+      - {$ref: '#/components/parameters/Id'}
+    get:
+      operationId: getAudit
+      responses:
+        '200':
+          description: Append-only events
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/AuditEvent'}}
+  /v1/resolutions/{id}/approve:
+    parameters:
+      - {$ref: '#/components/parameters/Id'}
+    post:
+      operationId: approveResolution
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ApprovalInput'}
+      responses:
+        '200':
+          description: Decision saved
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Investigation'}
+  /v1/resolutions/{id}/execute:
+    parameters:
+      - {$ref: '#/components/parameters/Id'}
+    post:
+      operationId: executeResolution
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ExecutionInput'}
+      responses:
+        '200':
+          description: Simulated outcome
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Investigation'}
 components:
+  parameters:
+    Id: {name: id, in: path, required: true, schema: {type: string}}
   schemas:
     HealthStatus:
       type: object
+      required: [status]
       properties:
-        status:
-          type: string
-      required:
-        - status
-
+        status: {type: string}
+    Dashboard:
+      type: object
+      required: [counts, total_amount, total_exceptions, ai_enabled, analyst, scenarios]
+      properties:
+        counts: {type: object, additionalProperties: {type: integer}}
+        total_amount: {type: number}
+        total_exceptions: {type: integer}
+        ai_enabled: {type: boolean}
+        analyst: {type: string}
+        scenarios: {type: array, items: {$ref: '#/components/schemas/Scenario'}}
+    Scenario:
+      type: object
+      required: [payment_id, title, description]
+      properties:
+        payment_id: {type: string}
+        title: {type: string}
+        description: {type: string}
+    Payment:
+      type: object
+      required: [id, customer_name, account_id, account_last4, amount, currency, ach_type, return_code, return_description, status, created_at, priority]
+      properties:
+        id: {type: string}
+        customer_name: {type: string}
+        account_id: {type: string}
+        account_last4: {type: string}
+        amount: {type: number}
+        currency: {type: string}
+        ach_type: {type: string}
+        return_code: {type: string}
+        return_description: {type: string}
+        status: {type: string}
+        created_at: {type: string}
+        priority: {type: string}
+        investigation_id: {type: [string, 'null']}
+        ai_assessment: {type: [string, 'null']}
+        recommended_action: {type: [string, 'null']}
+        confidence: {type: [number, 'null']}
+        demo_scenario: {type: [string, 'null']}
+    InvestigationInput:
+      type: object
+      required: [payment_id]
+      properties:
+        payment_id: {type: string}
+    BatchResult:
+      type: object
+      required: [started]
+      properties:
+        started: {type: integer}
+    ApprovalInput:
+      type: object
+      required: [approved, comment]
+      additionalProperties: false
+      properties:
+        approved: {type: boolean}
+        comment: {type: string, maxLength: 2000}
+    ExecutionInput:
+      type: object
+      required: [idempotency_key]
+      properties:
+        idempotency_key: {type: string, minLength: 8}
+    Evidence:
+      type: object
+      required: [label, value, source, timestamp]
+      properties:
+        label: {type: string}
+        value: {type: string}
+        source: {type: string}
+        timestamp: {type: string}
+    RootCause:
+      type: object
+      required: [classification, confidence, explanation, supporting_evidence, alternative_causes, requires_human_review]
+      properties:
+        classification: {type: string}
+        confidence: {type: number}
+        explanation: {type: string}
+        supporting_evidence: {type: array, items: {type: string}}
+        alternative_causes: {type: array, items: {type: string}}
+        requires_human_review: {type: boolean}
+    PolicyCheck:
+      type: object
+      required: [allowed, retry_allowed, reasons, rules_checked]
+      properties:
+        allowed: {type: boolean}
+        retry_allowed: {type: boolean}
+        reasons: {type: array, items: {type: string}}
+        rules_checked: {type: array, items: {type: string}}
+    Resolution:
+      type: object
+      required: [id, action, rationale, status, policy_check]
+      properties:
+        id: {type: string}
+        action: {type: string}
+        rationale: {type: string}
+        status: {type: string}
+        policy_check: {$ref: '#/components/schemas/PolicyCheck'}
+        analyst_comment: {type: [string, 'null']}
+        approved_by: {type: [string, 'null']}
+    Investigation:
+      type: object
+      required: [id, payment_id, status, created_at, approval_status, evidence, agent_runs, audit_events]
+      properties:
+        id: {type: string}
+        payment_id: {type: string}
+        status: {type: string}
+        created_at: {type: string}
+        approval_status: {type: string}
+        evidence: {type: array, items: {$ref: '#/components/schemas/Evidence'}}
+        root_cause: {$ref: '#/components/schemas/RootCause'}
+        resolution: {$ref: '#/components/schemas/Resolution'}
+        audit_summary: {type: [string, 'null']}
+        execution_result: {type: object, additionalProperties: true}
+        error: {type: [string, 'null']}
+        agent_runs: {type: array, items: {$ref: '#/components/schemas/AgentRun'}}
+        audit_events: {type: array, items: {$ref: '#/components/schemas/AuditEvent'}}
+    AgentRun:
+      type: object
+      required: [id, agent_name, status, started_at, summary]
+      properties:
+        id: {type: string}
+        agent_name: {type: string}
+        status: {type: string}
+        started_at: {type: string}
+        completed_at: {type: [string, 'null']}
+        duration_ms: {type: [integer, 'null']}
+        summary: {type: string}
+        output: {type: object, additionalProperties: true}
+    AuditEvent:
+      type: object
+      required: [id, event_type, actor, message, created_at]
+      properties:
+        id: {type: string}
+        event_type: {type: string}
+        actor: {type: string}
+        message: {type: string}
+        created_at: {type: string}
+        details: {type: object, additionalProperties: true}

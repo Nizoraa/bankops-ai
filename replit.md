@@ -1,45 +1,23 @@
-# [Project name]
+# BankOps AI
 
-_Replace the heading above with the project's name, and this line with one sentence describing what this app does for users._
+Synthetic ACH exception investigations for a portfolio demonstration. No real customer data, bank connectivity, money movement or external notification delivery is permitted.
 
-## Run & Operate
+## Run & operate
 
-- `pnpm --filter @workspace/api-server run dev` — run the API server (port 5000)
-- `pnpm run typecheck` — full typecheck across all packages
-- `pnpm run build` — typecheck + build all packages
-- `pnpm --filter @workspace/api-spec run codegen` — regenerate API hooks and Zod schemas from the OpenAPI spec
-- `pnpm --filter @workspace/db run push` — push DB schema changes (dev only)
-- Required env: `DATABASE_URL` — Postgres connection string
-
-## Stack
-
-- pnpm workspaces, Node.js 24, TypeScript 5.9
-- API: Express 5
-- DB: PostgreSQL + Drizzle ORM
-- Validation: Zod (`zod/v4`), `drizzle-zod`
-- API codegen: Orval (from OpenAPI spec)
-- Build: esbuild (CJS bundle)
-
-## Where things live
-
-_Populate as you build — short repo map plus pointers to the source-of-truth file for DB schema, API contracts, theme files, etc._
+- API workflow: `artifacts/api-server: API Server` runs the Python FastAPI modular monolith through `uv`.
+- Frontend workflow: `artifacts/bankops: web` runs React/Vite.
+- Swagger: `/docs`; complete runtime OpenAPI: `/openapi.json`.
+- Frontend typecheck: `pnpm --filter @workspace/bankops run typecheck`.
+- Python syntax check: `uv run python -m compileall -q artifacts/api-server/bankops`.
+- Development schema initialization only: `uv run python artifacts/api-server/init_db.py`.
+- Contract codegen: `pnpm --filter @workspace/api-spec run codegen`.
+- See `README.md` for the architecture and guided demo.
 
 ## Architecture decisions
 
-_Populate as you build — non-obvious choices a reader couldn't infer from the code (3-5 bullets)._
-
-## Product
-
-_Describe the high-level user-facing capabilities of this app once they exist._
-
-## User preferences
-
-_Populate as you build — explicit user instructions worth remembering across sessions._
-
-## Gotchas
-
-_Populate as you build — sharp edges, "always run X before Y" rules._
-
-## Pointers
-
-- See the `pnpm-workspace` skill for workspace structure, TypeScript setup, and package details
+- The user requires Python/FastAPI, SQLAlchemy/PostgreSQL and LangGraph; do not replace these with the scaffold's unused Express/Drizzle stack.
+- AI uses Replit-managed OpenAI access. Specialist agents fetch banking records through allowlisted mock API tools, not database sessions.
+- The deterministic policy engine owns permissions. The model may explain a decision but may never override fraud, compliance or restriction blocks.
+- Approval and execution are separate requests. The approver comes from the fixed demo analyst session; never accept request-supplied identity.
+- Audit events are application-owned and append-only. Execution is simulated and idempotent.
+- This is a shared public-style demo session, not authenticated analyst access. Never describe it as production banking software.
