@@ -5,10 +5,13 @@
  * BankOps AI synthetic payment operations
  * OpenAPI spec version: 1.0.0
  */
+import type { PolicyCheckItem } from './policyCheckItem';
+import type { PolicyReason } from './policyReason';
 
 export interface PolicyCheck {
   allowed: boolean;
   retry_allowed: boolean;
-  reasons: string[];
+  checks: PolicyCheckItem[];
+  reasons: PolicyReason[];
   rules_checked: string[];
 }

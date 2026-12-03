@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from .models import Session, Investigation, AgentRun, Resolution, Finding, uid, now
 from .service import audit, transition, require, audit_view
-from .policy import evaluate, permitted_action
+from .schemas import CURRENT_SCHEMA_VERSION
 from .tools import BankingTools
 from .agents.orchestrator import build_graph, completion
 
@@ -19,6 +19,23 @@ database_write_lock = threading.RLock()
 active_tasks: set[asyncio.Task] = set()
 reset_generation = 0
 reset_in_progress = False
+
+OUTPUT_KIND_BY_AGENT = {
+    "Payment Orchestrator": "orchestrator_status",
+    "Investigation Agent": "investigation_facts",
+    "Payment Intelligence Agent": "return_code_reference",
+    "Risk & Policy Agent": "risk_policy",
+    "Root Cause Agent": "root_cause_diagnosis",
+    "Resolution Agent": "resolution_action_plan",
+    "Audit Agent": "audit_record",
+}
+
+
+def _persisted_output(agent_name, output):
+    data = output.model_dump()
+    data["kind"] = OUTPUT_KIND_BY_AGENT[agent_name]
+    data["schema_version"] = CURRENT_SCHEMA_VERSION
+    return data
 
 
 class ResetGenerationChanged(Exception):
@@ -135,35 +152,31 @@ async def execute_graph(app, initial, generation):
             try:
                 output = await fn(state, tools)
                 assert_generation(generation)
-                data = output.model_dump()
+                data = _persisted_output(agent_name, output)
                 if agent_name == "Investigation Agent":
                     update = data
-                    summary = f"Collected {len(data['evidence'])} source-referenced findings from mock banking APIs."
+                    summary = data["headline"]
                 elif agent_name == "Payment Intelligence Agent":
                     update = {"payment_intelligence": data}
-                    summary = f"{data['code']} — {data['meaning']}. {data['handling']}"
+                    summary = data["headline"]
                 elif agent_name == "Risk & Policy Agent":
-                    payment_status = await tools.get_payment_status()
-                    assert_generation(generation)
-                    check = evaluate(state["payment_data"], state["account_data"], data["signals"], payment_status)
-                    data["policy_check"] = check.model_dump()
-                    data["permitted_action"] = permitted_action(state["payment_data"], check)
                     update = {"risk_assessment": data}
-                    summary = " ".join(check.reasons)
+                    check = data["policy_check"]
+                    summary = data["headline"]
                     with guarded_transaction(Session, generation) as db:
                         audit(db, state["investigation_id"], "POLICY_DECISION", summary,
-                              actor="deterministic policy engine", details=check.model_dump())
+                              actor="deterministic policy engine", details=check)
                 elif agent_name == "Root Cause Agent":
                     update = {"root_cause": data}
-                    summary = f"{data['classification']} · {data['confidence']:.0%} confidence. {data['explanation']}"
+                    summary = f"Diagnosis classified as {data['classification']} ({data['confidence']:.0%} confidence)."
                     with guarded_transaction(Session, generation) as db:
                         db.add(Finding(id=uid("FND-"), investigation_id=state["investigation_id"], data=data))
                 elif agent_name == "Resolution Agent":
                     update = {"resolution_recommendation": data}
-                    summary = f"{data['action']}: {data['rationale']}"
+                    summary = data["headline"]
                 else:
-                    update = {"audit_summary": data["summary"]}
-                    summary = data["summary"]
+                    update = {"audit_summary": data["headline"]}
+                    summary = data["headline"]
                 assert_generation(generation)
                 with guarded_transaction(Session, generation) as db:
                     run = require(db, AgentRun, rid)
@@ -174,7 +187,11 @@ async def execute_graph(app, initial, generation):
                     db.flush()
                     update["audit_events"] = audit_view(db, state["investigation_id"])
                     inv = require(db, Investigation, state["investigation_id"])
-                    inv.state = {**inv.state, **update}
+                    inv.state = {
+                        **inv.state,
+                        "schema_version": CURRENT_SCHEMA_VERSION,
+                        **update,
+                    }
                 return update
             except (asyncio.CancelledError, ResetGenerationChanged):
                 raise
@@ -204,20 +221,21 @@ async def run_investigation(app, iid, generation=None):
             assert_generation(generation)
             rec = result["resolution_recommendation"]
             supervisor = completion(result)
+            supervisor_data = _persisted_output("Payment Orchestrator", supervisor)
             status = supervisor.current_status
             with guarded_transaction(Session, generation) as db:
                 inv = require(db, Investigation, iid)
-                inv.state = {**inv.state, **result, **supervisor.model_dump(),
+                inv.state = {**inv.state, **result, **supervisor_data,
                              "audit_summary": result.get("audit_summary")}
                 db.add(Resolution(id=uid("RES-"), investigation_id=iid, action=rec["action"],
                     status="BLOCKED" if status == "ESCALATED" else "PENDING",
-                    data={"rationale": rec["rationale"], "policy_check": result["risk_assessment"]["policy_check"]}))
+                    data={"action_plan": rec}))
                 transition(db, inv, status)
                 supervisor_run = db.query(AgentRun).filter_by(
                     investigation_id=iid, agent_name="Payment Orchestrator", status="RUNNING").first()
                 if supervisor_run:
                     supervisor_run.status = "COMPLETED"
-                    supervisor_run.output = supervisor.model_dump()
+                    supervisor_run.output = supervisor_data
                     supervisor_run.completed_at = now()
                     supervisor_run.duration_ms = int((datetime.fromisoformat(now()) -
                         datetime.fromisoformat(supervisor_run.started_at)).total_seconds()*1000)
@@ -228,7 +246,7 @@ async def run_investigation(app, iid, generation=None):
     except Exception as exc:
         if not _generation_is_current(generation):
             return
-        logger.error("Investigation failed: %s (%s)", iid, type(exc).__name__)
+        logger.exception("Investigation failed: %s (%s)", iid, type(exc).__name__)
         try:
             with guarded_transaction(Session, generation) as db:
                 inv = require(db, Investigation, iid)

@@ -1,12 +1,14 @@
 from datetime import datetime, timezone
+import json
 from .llm import choose_tools
 from ..schemas import InvestigationOutput, Evidence
 
 async def run(state, tools) -> InvestigationOutput:
     names = ["get_payment_details", "get_customer_profile", "get_account_details",
-             "get_account_balance", "get_transaction_history"]
+             "get_account_balance", "get_transaction_history", "get_payment_status",
+             "get_risk_signals"]
     selected = await choose_tools(names)
-    # Identity dependencies are resolved first; mandatory reads prevent incomplete evidence.
+    # The model may choose a subset, but required facts are always retrieved.
     payment = await tools.get_payment_details()
     results = {"get_payment_details":payment}
     for name in dict.fromkeys(selected + names):
@@ -15,15 +17,40 @@ async def run(state, tools) -> InvestigationOutput:
     account = {**results["get_account_details"], **results["get_account_balance"]}
     ts = datetime.now(timezone.utc).isoformat()
     aid, pid = tools.account_id, tools.payment_id
+
+    def fact(evidence_id, label, value, source):
+        return Evidence(
+            id=evidence_id, label=label, value=value, source=source, timestamp=ts
+        )
+
+    payment_status = results["get_payment_status"]
+    risk_signals = results["get_risk_signals"]
     evidence = [
-        Evidence(label="ACH exception",value=f'{payment["return_code"]}: {payment["return_description"]}',source=f"/api/v1/payments/{pid}",timestamp=ts),
-        Evidence(label="Payment amount",value=f'${payment["amount"]:,.2f} · {payment["ach_type"]}',source=f"/api/v1/payments/{pid}",timestamp=ts),
-        Evidence(label="Available balance",value=f'${account["available_balance"]:,.2f}',source=f"/api/v1/accounts/{aid}/balance",timestamp=ts),
-        Evidence(label="Ledger balance",value=f'${account["ledger_balance"]:,.2f}',source=f"/api/v1/accounts/{aid}/balance",timestamp=ts),
-        Evidence(label="Pending holds",value=f'${account["pending_holds"]:,.2f}',source=f"/api/v1/accounts/{aid}/balance",timestamp=ts),
-        Evidence(label="Account status",value=account["status"],source=f"/api/v1/accounts/{aid}",timestamp=ts),
-        Evidence(label="Customer",value=results["get_customer_profile"]["name"],source=f"/api/v1/accounts/{aid}/customer",timestamp=ts),
-        Evidence(label="Transaction history",value=f'{len(results["get_transaction_history"])} synthetic transactions retrieved',source=f"/api/v1/accounts/{aid}/transactions",timestamp=ts),
+        fact("EV-PAYMENT", "ACH payment record", json.dumps(payment, sort_keys=True),
+             f"/api/v1/payments/{pid}"),
+        fact("EV-STATUS", "Payment processing status", json.dumps(payment_status, sort_keys=True),
+             f"/api/v1/payments/{pid}/status"),
+        fact("EV-ACCOUNT", "Account record", json.dumps(results["get_account_details"], sort_keys=True),
+             f"/api/v1/accounts/{aid}"),
+        fact("EV-BALANCE", "Account balances and holds",
+             json.dumps(results["get_account_balance"], sort_keys=True),
+             f"/api/v1/accounts/{aid}/balance"),
+        fact("EV-CUSTOMER", "Customer profile",
+             json.dumps(results["get_customer_profile"], sort_keys=True),
+             f"/api/v1/accounts/{aid}/customer"),
+        fact("EV-TRANSACTIONS", "Transaction history",
+             json.dumps(results["get_transaction_history"], sort_keys=True),
+             f"/api/v1/accounts/{aid}/transactions"),
+        fact("EV-RISK-SIGNALS", "Risk signals", json.dumps(risk_signals, sort_keys=True),
+             f"/api/v1/accounts/{aid}/risk-signals"),
     ]
-    return InvestigationOutput(payment_data=payment,account_data=account,
-        transaction_history=results["get_transaction_history"],evidence=evidence)
+    return InvestigationOutput(
+        kind="investigation_facts",
+        headline=f"Collected {len(evidence)} source-referenced data points from 7 banking APIs.",
+        payment_data=payment,
+        payment_status=payment_status,
+        account_data=account,
+        transaction_history=results["get_transaction_history"],
+        risk_signals=risk_signals,
+        evidence=evidence,
+    )

@@ -1,11 +1,26 @@
-from .llm import reason
-from ..schemas import RiskOutput, AuditOutput
+from ..policy import evaluate, permitted_action
+from ..schemas import RiskOutput
+
 
 async def run(state, tools) -> RiskOutput:
-    signals = await tools.get_risk_signals()
-    # LLM assessment is advisory. Application policy evaluates raw signals separately.
-    narrative = await reason(AuditOutput, "Risk & Policy Agent",
-        {"risk_signals":signals,"account":state["account_data"],
-         "task":"Summarize the observed risk signals in one concise sentence. Do not grant permissions."})
-    return RiskOutput(signals=signals, assessment=narrative.summary,
-                      escalation_recommended=any(s.get("active",True) for s in signals))
+    """Apply deterministic policy to the source-referenced facts already collected."""
+    check = evaluate(
+        state["payment_data"],
+        state["account_data"],
+        state["risk_signals"],
+        state["payment_status"],
+    )
+    allowed_action = permitted_action(state["payment_data"], check)
+    passed = sum(item.passed for item in check.checks)
+    failed = len(check.checks) - passed
+    headline = (
+        f"Policy review recorded: {passed} passed, {failed} failed; "
+        f"retry {'eligible after approval' if check.retry_allowed else 'not eligible'}."
+    )
+    return RiskOutput(
+        kind="risk_policy",
+        headline=headline,
+        signal_evidence_ids=["EV-RISK-SIGNALS"],
+        policy_check=check,
+        permitted_action=allowed_action,
+    )

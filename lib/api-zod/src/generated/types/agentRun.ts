@@ -5,7 +5,7 @@
  * BankOps AI synthetic payment operations
  * OpenAPI spec version: 1.0.0
  */
-import type { AgentRunOutput } from './agentRunOutput';
+import type { AgentOutput } from './agentOutput';
 
 export interface AgentRun {
   id: string;
@@ -17,5 +17,6 @@ export interface AgentRun {
   /** @nullable */
   duration_ms?: number | null;
   summary: string;
-  output?: AgentRunOutput;
+  output?: AgentOutput;
+  legacy_output?: boolean;
 }

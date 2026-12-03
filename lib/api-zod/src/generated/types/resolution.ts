@@ -5,14 +5,15 @@
  * BankOps AI synthetic payment operations
  * OpenAPI spec version: 1.0.0
  */
-import type { PolicyCheck } from './policyCheck';
+import type { ResolutionAgentOutput } from './resolutionAgentOutput';
 
 export interface Resolution {
   id: string;
   action: string;
-  rationale: string;
   status: string;
-  policy_check: PolicyCheck;
+  action_plan: ResolutionAgentOutput;
+  /** @nullable */
+  analyst_rationale?: string | null;
   /** @nullable */
   analyst_comment?: string | null;
   /** @nullable */

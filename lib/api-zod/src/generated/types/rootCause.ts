@@ -5,12 +5,16 @@
  * BankOps AI synthetic payment operations
  * OpenAPI spec version: 1.0.0
  */
+import type { RootCauseKind } from './rootCauseKind';
+import type { RuledOutCause } from './ruledOutCause';
 
 export interface RootCause {
+  kind: RootCauseKind;
+  schema_version: number;
   classification: string;
   confidence: number;
-  explanation: string;
-  supporting_evidence: string[];
-  alternative_causes: string[];
-  requires_human_review: boolean;
+  diagnosis: string;
+  deciding_evidence: string[];
+  ruled_out: RuledOutCause[];
+  open_questions: string[];
 }

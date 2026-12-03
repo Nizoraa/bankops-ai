@@ -1,4 +1,6 @@
 import asyncio
+import json
+import re
 import threading
 import time
 
@@ -7,9 +9,20 @@ from sqlalchemy import select
 
 from bankops.models import AuditEvent, Payment, Investigation, AgentRun, Finding, Resolution, Approval
 from bankops.policy import evaluate, permitted_action
-from bankops.schemas import InvestigationOutput
+from bankops.schemas import (
+    AuditOutput,
+    CURRENT_SCHEMA_VERSION,
+    InvestigationOutput,
+    IntelligenceOutput,
+    OrchestratorOutput,
+    PolicyCheck,
+    RiskOutput,
+    RootCauseOutput,
+    ResolutionOutput,
+)
 from bankops.agents.investigation import run as run_investigation_agent
 from bankops.seed import PAYMENT_ROWS
+from bankops.service import normalize_agent_output
 
 
 def wait_for_case(client, investigation_id, timeout=4):
@@ -24,6 +37,14 @@ def wait_for_case(client, investigation_id, timeout=4):
     raise AssertionError(f"Investigation {investigation_id} did not reach a terminal review state")
 
 
+def risk_policy_result(case):
+    run = next(
+        run for run in case["agent_runs"]
+        if run["agent_name"] == "Risk & Policy Agent"
+    )
+    return run["output"]["policy_check"]
+
+
 def assert_demo_tables_empty(Session):
     with Session() as db:
         assert db.scalar(select(Investigation.id).limit(1)) is None
@@ -32,6 +53,251 @@ def assert_demo_tables_empty(Session):
         assert db.scalar(select(Resolution.id).limit(1)) is None
         assert db.scalar(select(Approval.id).limit(1)) is None
         assert db.scalar(select(AuditEvent.id).limit(1)) is None
+
+
+def test_agent_output_arrays_default_to_empty_lists():
+    policy = PolicyCheck(allowed=False, retry_allowed=False)
+    outputs = [
+        InvestigationOutput(
+            kind="investigation_facts", headline="facts", payment_data={},
+            payment_status={}, account_data={},
+        ),
+        RiskOutput(
+            kind="risk_policy", headline="policy", policy_check=policy,
+            permitted_action="ESCALATE",
+        ),
+        RootCauseOutput(
+            kind="root_cause_diagnosis", classification="UNKNOWN",
+            confidence=0.0, diagnosis="No diagnosis.",
+        ),
+        ResolutionOutput(
+            kind="resolution_action_plan", headline="Plan", action="ESCALATE",
+            if_approved="No approval.", if_rejected="Remain escalated.",
+        ),
+        AuditOutput(
+            kind="audit_record", headline="Record", current_state="ESCALATED",
+            execution_status="NOT_EXECUTED",
+        ),
+    ]
+    for output in outputs:
+        dumped = output.model_dump()
+        for field in {
+            "investigation_facts": ("transaction_history", "risk_signals", "evidence"),
+            "risk_policy": ("signal_evidence_ids",),
+            "root_cause_diagnosis": ("deciding_evidence", "ruled_out", "open_questions"),
+            "resolution_action_plan": ("next_steps", "recommendation_changes"),
+            "audit_record": ("chronology",),
+        }.get(dumped["kind"], ()):
+            assert dumped[field] == []
+    assert policy.model_dump()["checks"] == []
+    assert policy.model_dump()["reasons"] == []
+    assert policy.model_dump()["rules_checked"] == []
+
+
+def test_legacy_investigation_response_is_normalized_and_marked(demo):
+    client, Session = demo
+    legacy_id = "INV-LEGACY-SHAPE"
+    with Session.begin() as db:
+        payment = db.get(Payment, "PAY-10482")
+        payment.status = "AWAITING_APPROVAL"
+        db.add(Investigation(
+            id=legacy_id,
+            payment_id=payment.id,
+            status="AWAITING_APPROVAL",
+            state={
+                "investigation_id": legacy_id,
+                "payment_id": payment.id,
+                "root_cause": {
+                    "classification": "PROCESSING_ERROR",
+                    "confidence": 0.8,
+                    "explanation": "Legacy root cause explanation.",
+                    "supporting_evidence": ["Available balance did not cover debit."],
+                    "alternative_causes": ["ACCOUNT_RESTRICTION"],
+                },
+                "evidence": [{
+                    "label": "Payment status",
+                    "value": "UNKNOWN",
+                    "source": "Mock payments API",
+                }],
+                "audit_events": [],
+            },
+        ))
+        db.flush()
+        db.add(Resolution(
+            id="RES-LEGACY-SHAPE",
+            investigation_id=legacy_id,
+            action="ESCALATE",
+            status="PENDING",
+            data={
+                "rationale": "Legacy recommendation rationale.",
+                "policy_check": {"allowed": False},
+            },
+        ))
+        db.add(AgentRun(
+            id="RUN-LEGACY-SHAPE",
+            investigation_id=legacy_id,
+            agent_name="Root Cause Agent",
+            status="COMPLETED",
+            input={},
+            output={
+                "classification": "PROCESSING_ERROR",
+                "confidence": 0.8,
+                "explanation": "Legacy run output.",
+            },
+            summary="Legacy run summary remains visible.",
+        ))
+
+    response = client.get(f"/api/v1/investigations/{legacy_id}")
+    assert response.status_code == 200, response.text
+    case = response.json()
+    assert case["schema_version"] == 1
+    assert case["compatibility_notice"] == (
+        "Created with an older agent version — reset or re-run to see the new format."
+    )
+    assert case["root_cause"]["diagnosis"] == "Legacy root cause explanation."
+    assert case["root_cause"]["deciding_evidence"] == []
+    assert case["root_cause"]["ruled_out"] == []
+    assert case["root_cause"]["open_questions"] == []
+    assert case["evidence"][0]["id"] == "EV-LEGACY-001"
+    assert case["resolution"]["action_plan"]["next_steps"] == []
+    assert case["resolution"]["action_plan"]["recommendation_changes"] == []
+    assert case["agent_runs"][0]["legacy_output"] is True
+    assert "output" not in case["agent_runs"][0]
+    assert case["agent_runs"][0]["summary"] == "Legacy run summary remains visible."
+
+
+def test_run_serializer_accepts_older_or_missing_version_and_does_not_mark_case_legacy(demo):
+    client, Session = demo
+    investigation_id = "INV-COMPATIBLE-RUNS"
+    root_output = RootCauseOutput(
+        kind="root_cause_diagnosis",
+        classification="PROCESSING_ERROR",
+        confidence=0.8,
+        diagnosis="The processor status supports a processing error.",
+    ).model_dump()
+    root_output["schema_version"] = 1
+    resolution_output = ResolutionOutput(
+        kind="resolution_action_plan",
+        headline="A safe action plan is ready.",
+        action="ESCALATE",
+        if_approved="Remain blocked.",
+        if_rejected="Keep the case escalated.",
+    ).model_dump()
+    resolution_output.pop("kind")
+    resolution_output.pop("schema_version")
+
+    with Session.begin() as db:
+        payment = db.get(Payment, "PAY-10492")
+        payment.status = "INVESTIGATING"
+        db.add(Investigation(
+            id=investigation_id,
+            payment_id=payment.id,
+            status="INVESTIGATING",
+            state={
+                "schema_version": CURRENT_SCHEMA_VERSION,
+                "approval_status": "PENDING",
+                "audit_events": [],
+                "evidence": [],
+            },
+        ))
+        db.flush()
+        db.add_all([
+            AgentRun(
+                id="RUN-COMPAT-OLD",
+                investigation_id=investigation_id,
+                agent_name="Root Cause Agent",
+                status="COMPLETED",
+                input={},
+                output=root_output,
+                summary="The compatible output uses schema version one.",
+                started_at="2026-01-01T00:00:00+00:00",
+            ),
+            AgentRun(
+                id="RUN-COMPAT-MISSING",
+                investigation_id=investigation_id,
+                agent_name="Resolution Agent",
+                status="COMPLETED",
+                input={},
+                output=resolution_output,
+                summary="The compatible output omitted kind and version.",
+                started_at="2026-01-01T00:00:01+00:00",
+            ),
+            AgentRun(
+                id="RUN-COMPAT-INVALID",
+                investigation_id=investigation_id,
+                agent_name="Audit Agent",
+                status="COMPLETED",
+                input={},
+                output={"headline": "This old shape is not parseable."},
+                summary="This run falls back individually.",
+                started_at="2026-01-01T00:00:02+00:00",
+            ),
+        ])
+
+    case_response = client.get(f"/api/v1/investigations/{investigation_id}")
+    timeline_response = client.get(f"/api/v1/investigations/{investigation_id}/timeline")
+    assert case_response.status_code == 200, case_response.text
+    assert timeline_response.status_code == 200, timeline_response.text
+    case = case_response.json()
+    case_runs = case["agent_runs"]
+    timeline_runs = timeline_response.json()
+    assert case_runs == timeline_runs
+    assert case["compatibility_notice"] is None
+    by_id = {run["id"]: run for run in case_runs}
+    assert by_id["RUN-COMPAT-OLD"]["output"]["schema_version"] == 1
+    assert by_id["RUN-COMPAT-OLD"]["output"]["kind"] == "root_cause_diagnosis"
+    assert by_id["RUN-COMPAT-MISSING"]["output"]["schema_version"] == CURRENT_SCHEMA_VERSION
+    assert by_id["RUN-COMPAT-MISSING"]["output"]["kind"] == "resolution_action_plan"
+    assert by_id["RUN-COMPAT-INVALID"]["legacy_output"] is True
+    assert "output" not in by_id["RUN-COMPAT-INVALID"]
+
+
+def test_pay_10492_keeps_all_agent_outputs_structured_and_serializers_match(demo):
+    client, _ = demo
+    response = client.post("/api/v1/investigations", json={"payment_id": "PAY-10492"})
+    assert response.status_code == 200, response.text
+    case = wait_for_case(client, response.json()["id"])
+    timeline_response = client.get(f"/api/v1/investigations/{case['id']}/timeline")
+    assert timeline_response.status_code == 200, timeline_response.text
+    timeline = timeline_response.json()
+    assert case["agent_runs"] == timeline
+    assert len(timeline) == 7
+    schemas = {
+        "orchestrator_status": OrchestratorOutput,
+        "investigation_facts": InvestigationOutput,
+        "return_code_reference": IntelligenceOutput,
+        "risk_policy": RiskOutput,
+        "root_cause_diagnosis": RootCauseOutput,
+        "resolution_action_plan": ResolutionOutput,
+        "audit_record": AuditOutput,
+    }
+    for run in timeline:
+        output = run.get("output")
+        assert output is not None, run["agent_name"]
+        assert run.get("legacy_output") is not True
+        assert output["schema_version"] == CURRENT_SCHEMA_VERSION
+        assert output["kind"] in schemas
+        assert schemas[output["kind"]].model_validate(output).model_dump() == output
+
+
+@pytest.mark.parametrize("schema_version", [1, None])
+def test_valid_agent_output_normalizes_across_schema_versions(schema_version):
+    output = RootCauseOutput(
+        kind="root_cause_diagnosis",
+        classification="PROCESSING_ERROR",
+        confidence=0.9,
+        diagnosis="The processor response indicates a processing error.",
+    ).model_dump()
+    if schema_version is None:
+        output.pop("schema_version")
+        output.pop("kind")
+    else:
+        output["schema_version"] = schema_version
+
+    normalized = normalize_agent_output(output, "Root Cause Agent")
+    assert normalized is not None
+    assert normalized["kind"] == "root_cause_diagnosis"
+    assert normalized["schema_version"] == (CURRENT_SCHEMA_VERSION if schema_version is None else schema_version)
 
 
 @pytest.mark.parametrize(
@@ -64,6 +330,11 @@ def test_deterministic_policy_for_each_return_code(code, action, retry):
     check = evaluate(payment, account, [], status)
     assert check.retry_allowed is retry
     assert permitted_action(payment, check) == action
+    reasons = {reason.code for reason in check.reasons}
+    assert all(item.reason_code is None or not item.passed for item in check.checks)
+    assert {
+        item.reason_code for item in check.checks if not item.passed
+    } <= reasons
 
 
 @pytest.mark.parametrize("signal_type", ["RESTRICTION", "FRAUD", "COMPLIANCE"])
@@ -80,7 +351,65 @@ def test_blocking_risk_signal_cannot_be_overridden(signal_type):
     assert check.allowed is False
     assert check.retry_allowed is False
     assert permitted_action(payment, check) == "ESCALATE"
-    assert any("No override permitted" in reason for reason in check.reasons)
+    assert any("cannot be overridden" in reason.message for reason in check.reasons)
+
+
+@pytest.mark.parametrize(
+    ("payment", "account", "status", "reason_code"),
+    [
+        ({"return_code": "TIMEOUT", "amount": 200, "ach_type": "ACH_CREDIT"},
+         {"status": "ACTIVE", "available_balance": 500},
+         {"settlement_status": "UNKNOWN", "verified": True, "duplicate_reference": False, "retry_count": 0},
+         "SETTLEMENT_UNKNOWN"),
+        ({"return_code": "TIMEOUT", "amount": 200, "ach_type": "ACH_CREDIT"},
+         {"status": "ACTIVE", "available_balance": 500},
+         {"settlement_status": "NOT_SETTLED", "verified": False, "duplicate_reference": False, "retry_count": 0},
+         "TIMEOUT_UNVERIFIED"),
+        ({"return_code": "TIMEOUT", "amount": 200, "ach_type": "ACH_CREDIT"},
+         {"status": "ACTIVE", "available_balance": 500},
+         {"settlement_status": "NOT_SETTLED", "verified": True, "duplicate_reference": True, "retry_count": 0},
+         "DUPLICATE_PAYMENT_REFERENCE"),
+        ({"return_code": "TIMEOUT", "amount": 200, "ach_type": "ACH_CREDIT"},
+         {"status": "ACTIVE", "available_balance": 500},
+         {"settlement_status": "NOT_SETTLED", "verified": True, "duplicate_reference": False, "retry_count": 2},
+         "RETRY_LIMIT_REACHED"),
+        ({"return_code": "TIMEOUT", "amount": 200, "ach_type": "ACH_CREDIT"},
+         {"status": "CLOSED", "available_balance": 500},
+         {"settlement_status": "NOT_SETTLED", "verified": True, "duplicate_reference": False, "retry_count": 0},
+         "ACCOUNT_NOT_ACTIVE"),
+        ({"return_code": "TIMEOUT", "amount": 200, "ach_type": "ACH_DEBIT"},
+         {"status": "ACTIVE", "available_balance": 100},
+         {"settlement_status": "NOT_SETTLED", "verified": True, "duplicate_reference": False, "retry_count": 0},
+         "INSUFFICIENT_AVAILABLE_BALANCE"),
+    ],
+)
+def test_timeout_policy_identifies_each_failed_retry_precondition(payment, account, status, reason_code):
+    check = evaluate(payment, account, [], status)
+    reasons = {reason.code: reason.message for reason in check.reasons}
+    assert check.retry_allowed is False
+    assert reason_code in reasons
+    assert reasons[reason_code]
+
+
+@pytest.mark.parametrize(
+    ("return_code", "reason_code", "phrase"),
+    [
+        ("R08", "R08_PAYMENT_STOPPED", "payment was stopped"),
+        ("R29", "R29_CORPORATE_PAYMENT_UNAUTHORIZED", "not authorized"),
+    ],
+)
+def test_authorization_returns_have_specific_escalation_reasons(return_code, reason_code, phrase):
+    payment = {"return_code": return_code, "amount": 500, "ach_type": "ACH_DEBIT"}
+    account = {"status": "ACTIVE", "available_balance": 1000}
+    check = evaluate(payment, account, [], {
+        "settlement_status": "NOT_SETTLED",
+        "verified": True,
+        "duplicate_reference": False,
+        "retry_count": 0,
+    })
+    reasons = {reason.code: reason.message for reason in check.reasons}
+    assert permitted_action(payment, check) == "ESCALATE"
+    assert phrase in reasons[reason_code]
 
 
 def test_pay_10482_insufficient_funds_awaits_approval_and_never_retries(demo):
@@ -91,7 +420,7 @@ def test_pay_10482_insufficient_funds_awaits_approval_and_never_retries(demo):
     assert result["status"] == "AWAITING_APPROVAL"
     assert result["root_cause"]["classification"] == "INSUFFICIENT_FUNDS"
     assert result["resolution"]["action"] == "CUSTOMER_NOTIFICATION"
-    assert result["resolution"]["policy_check"]["retry_allowed"] is False
+    assert risk_policy_result(result)["retry_allowed"] is False
     assert result["approval_status"] == "PENDING"
     assert client.post(
         f"/api/v1/resolutions/{result['resolution']['id']}/execute",
@@ -106,7 +435,7 @@ def test_pay_10491_escalates_and_refuses_approval(demo):
     result = wait_for_case(client, response.json()["id"])
     assert result["status"] == "ESCALATED"
     assert result["resolution"]["action"] == "ESCALATE"
-    assert result["resolution"]["policy_check"]["allowed"] is False
+    assert risk_policy_result(result)["allowed"] is False
     assert result["approval_status"] == "NOT_PERMITTED"
     assert client.post(
         f"/api/v1/resolutions/{result['resolution']['id']}/approve",
@@ -122,7 +451,7 @@ def test_pay_10503_approve_simulate_resolve_and_enforce_idempotency(demo):
     resolution_id = result["resolution"]["id"]
     assert result["status"] == "AWAITING_APPROVAL"
     assert result["resolution"]["action"] == "RETRY_PAYMENT"
-    assert result["resolution"]["policy_check"]["retry_allowed"] is True
+    assert risk_policy_result(result)["retry_allowed"] is True
 
     key = "pytest-bankops-safe-retry-001"
     execute_url = f"/api/v1/resolutions/{resolution_id}/execute"
@@ -149,6 +478,140 @@ def test_pay_10503_approve_simulate_resolve_and_enforce_idempotency(demo):
     assert different_key.status_code == 409
 
 
+@pytest.mark.parametrize("payment_id", ["PAY-10482", "PAY-10491", "PAY-10503", "PAY-10490"])
+def test_agent_outputs_validate_and_do_not_repeat_long_sentences(demo, payment_id):
+    client, _ = demo
+    response = client.post("/api/v1/investigations", json={"payment_id": payment_id})
+    assert response.status_code == 200, response.text
+    case = wait_for_case(client, response.json()["id"])
+    schemas = {
+        "orchestrator_status": OrchestratorOutput,
+        "investigation_facts": InvestigationOutput,
+        "return_code_reference": IntelligenceOutput,
+        "risk_policy": RiskOutput,
+        "root_cause_diagnosis": RootCauseOutput,
+        "resolution_action_plan": ResolutionOutput,
+        "audit_record": AuditOutput,
+    }
+    output_by_agent = {}
+    for run in case["agent_runs"]:
+        output = run["output"]
+        assert output and output.get("kind") in schemas, run["agent_name"]
+        validated = schemas[output["kind"]].model_validate(output)
+        assert validated.model_dump() == output
+        output_by_agent[run["agent_name"]] = output
+    assert len(output_by_agent) == 7
+
+    def strings(value):
+        if isinstance(value, str):
+            return [value]
+        if isinstance(value, dict):
+            return [part for child in value.values() for part in strings(child)]
+        if isinstance(value, list):
+            return [part for child in value for part in strings(child)]
+        return []
+
+    sentence_owners = {}
+    for agent_name, output in output_by_agent.items():
+        for field_value in strings(output):
+            for sentence in re.split(r"(?<=[.!?])\s+", field_value):
+                normalized = re.sub(r"\s+", " ", sentence).strip().lower()
+                word_count = len(re.findall(r"\b[\w'-]+\b", normalized))
+                if word_count >= 8:
+                    sentence_owners.setdefault(normalized, set()).add(agent_name)
+    repeated = {sentence: owners for sentence, owners in sentence_owners.items() if len(owners) > 1}
+    assert not repeated, f"Repeated long sentences across agents: {repeated}"
+
+
+def test_pay_10490_unverified_timeout_escalation_is_explicit_in_all_outputs(demo):
+    client, _ = demo
+    response = client.post("/api/v1/investigations", json={"payment_id": "PAY-10490"})
+    assert response.status_code == 200, response.text
+    result = wait_for_case(client, response.json()["id"])
+    assert result["status"] == "ESCALATED"
+    assert result["resolution"]["action"] == "REQUEST_MORE_INVESTIGATION"
+
+    risk_output = next(
+        run["output"] for run in result["agent_runs"]
+        if run["agent_name"] == "Risk & Policy Agent"
+    )
+    check = risk_output["policy_check"]
+    check_codes = {
+        item["reason_code"] for item in check["checks"] if item["reason_code"]
+    }
+    assert {"SETTLEMENT_UNKNOWN", "TIMEOUT_UNVERIFIED"} <= check_codes
+    reasons = check["reasons"]
+    by_code = {reason["code"]: reason["message"] for reason in reasons}
+    assert "SETTLEMENT_UNKNOWN" in by_code
+    assert "Settlement status is UNKNOWN" in by_code["SETTLEMENT_UNKNOWN"]
+    assert "could create a duplicate payment" in by_code["SETTLEMENT_UNKNOWN"]
+    assert "TIMEOUT_UNVERIFIED" in by_code
+    assert "has not been verified" in by_code["TIMEOUT_UNVERIFIED"]
+
+    status_evidence = next(
+        item for item in result["evidence"] if item["label"] == "Payment processing status"
+    )
+    assert status_evidence["source"] == "/api/v1/payments/PAY-10490/status"
+    status_values = json.loads(status_evidence["value"])
+    assert status_values["settlement_status"] == "UNKNOWN"
+    assert status_values["verified"] is False
+    assert status_values["duplicate_reference"] is False
+    assert status_values["retry_count"] == 0
+
+    assert "unconfirmed" in result["root_cause"]["diagnosis"].lower()
+    assert "unknown" in result["root_cause"]["diagnosis"].lower()
+    assert any("settle" in question.lower() for question in result["root_cause"]["open_questions"])
+    plan = result["resolution"]["action_plan"]
+    assert any(
+        "settlement status" in step["task"].lower()
+        and "payment processor" in step["task"].lower()
+        and "processor" in step["owner"].lower()
+        for step in plan["next_steps"]
+    )
+    assert any("confirms non-settlement" in item.lower() for item in plan["recommendation_changes"])
+    agent_runs = result["agent_runs"]
+    audit_output = next(run["output"] for run in agent_runs if run["agent_name"] == "Audit Agent")
+    assert audit_output["current_state"] == "ESCALATED"
+    assert audit_output["execution_status"] == "NOT_EXECUTED"
+    assert "SETTLEMENT_UNKNOWN" not in json.dumps(result["root_cause"])
+    assert "Settlement status is UNKNOWN" not in json.dumps(plan)
+    assert "Settlement status is UNKNOWN" not in json.dumps(audit_output)
+
+    events = client.get(f"/api/v1/investigations/{result['id']}/audit").json()
+    decision = next(event for event in events if event["event_type"] == "POLICY_DECISION")
+    assert "SETTLEMENT_UNKNOWN" in {
+        item["code"] for item in decision["details"]["reasons"]
+    }
+    assert "Settlement status is UNKNOWN" in json.dumps(decision["details"])
+
+
+@pytest.mark.parametrize(
+    ("payment_id", "reason_code", "expected_signal_reason"),
+    [
+        ("PAY-10488", "RISK_FRAUD_SIGNAL", "Unusual authorization pattern flagged for review"),
+        ("PAY-10487", "RISK_COMPLIANCE_SIGNAL", "Synthetic sanctions screening review"),
+    ],
+)
+def test_blocked_payment_escalation_cites_exact_risk_signal(
+    demo, payment_id, reason_code, expected_signal_reason
+):
+    client, _ = demo
+    response = client.post("/api/v1/investigations", json={"payment_id": payment_id})
+    assert response.status_code == 200, response.text
+    result = wait_for_case(client, response.json()["id"])
+    assert result["status"] == "ESCALATED"
+    reasons = risk_policy_result(result)["reasons"]
+    signal_reason = next(reason for reason in reasons if reason["code"] == reason_code)
+    assert expected_signal_reason in signal_reason["message"]
+    assert reason_code not in json.dumps(result["root_cause"])
+    assert reason_code not in json.dumps(result["resolution"]["action_plan"])
+    audit_output = next(run["output"] for run in result["agent_runs"] if run["agent_name"] == "Audit Agent")
+    assert reason_code not in json.dumps(audit_output)
+    assert expected_signal_reason not in json.dumps(result["root_cause"])
+    assert expected_signal_reason not in json.dumps(result["resolution"]["action_plan"])
+    assert expected_signal_reason not in json.dumps(audit_output)
+
+
 def test_investigation_agent_fetches_all_required_evidence_with_partial_tool_selection():
     class FakeTools:
         payment_id = "PAY-TEST"
@@ -173,6 +636,20 @@ def test_investigation_agent_fetches_all_required_evidence_with_partial_tool_sel
             self.calls.append("balance")
             return {"ledger_balance": 500, "available_balance": 100, "pending_holds": 400}
 
+        async def get_payment_status(self):
+            self.calls.append("payment_status")
+            return {
+                "payment_id": self.payment_id,
+                "settlement_status": "UNKNOWN",
+                "verified": False,
+                "duplicate_reference": False,
+                "retry_count": 0,
+            }
+
+        async def get_risk_signals(self):
+            self.calls.append("risk_signals")
+            return []
+
         async def get_transaction_history(self):
             self.calls.append("transactions")
             return [{"id": "TX-1"}]
@@ -192,11 +669,19 @@ def test_investigation_agent_fetches_all_required_evidence_with_partial_tool_sel
         investigation_module.choose_tools = original
 
     assert isinstance(output, InvestigationOutput)
-    assert set(tools.calls) == {"payment", "customer", "account", "balance", "transactions"}
+    assert set(tools.calls) == {"payment", "payment_status", "customer", "account", "balance", "transactions", "risk_signals"}
     assert {item.label for item in output.evidence} >= {
-        "ACH exception", "Available balance", "Ledger balance", "Pending holds",
-        "Account status", "Customer", "Transaction history",
+        "ACH payment record", "Account balances and holds", "Account record",
+        "Customer profile", "Transaction history", "Payment processing status",
+        "Risk signals",
     }
+    status_evidence = next(item for item in output.evidence if item.label == "Payment processing status")
+    assert status_evidence.id == "EV-STATUS"
+    assert status_evidence.source == "/api/v1/payments/PAY-TEST/status"
+    status_values = json.loads(status_evidence.value)
+    assert status_values["settlement_status"] == "UNKNOWN"
+    assert status_values["verified"] is False
+    assert len({item.id for item in output.evidence}) == len(output.evidence)
 
 
 def test_audit_events_cover_each_state_transition_and_are_append_only(demo):

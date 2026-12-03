@@ -17,6 +17,9 @@ export interface Investigation {
   payment_id: string;
   status: string;
   created_at: string;
+  schema_version: number;
+  /** @nullable */
+  compatibility_notice?: string | null;
   approval_status: string;
   evidence: Evidence[];
   root_cause?: RootCause;

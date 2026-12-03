@@ -27,6 +27,7 @@ def completion(state: InvestigationState) -> OrchestratorOutput:
     # Action was already constrained by deterministic policy, not this supervisor.
     escalated = state["resolution_recommendation"]["action"] in {"ESCALATE", "REQUEST_MORE_INVESTIGATION"}
     return OrchestratorOutput(
+        kind="orchestrator_status",
         current_status="ESCALATED" if escalated else "AWAITING_APPROVAL",
         approval_status="NOT_PERMITTED" if escalated else "PENDING",
         summary="Escalated for specialist review; execution blocked." if escalated

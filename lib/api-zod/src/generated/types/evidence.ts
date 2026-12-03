@@ -7,6 +7,7 @@
  */
 
 export interface Evidence {
+  id: string;
   label: string;
   value: string;
   source: string;

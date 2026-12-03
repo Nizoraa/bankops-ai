@@ -6,7 +6,10 @@ from fastapi.responses import FileResponse
 from sqlalchemy import select, func, delete, update
 from .models import (Session, Customer, Account, Payment, Transaction, RiskSignal,
                      Investigation, AgentRun, Finding, Resolution, Approval, AuditEvent, uid, now)
-from .schemas import InvestigationInput, ApprovalInput, ExecutionInput, RecommendationInput, DemoResetInput, DemoResetResult
+from .schemas import (
+    CURRENT_SCHEMA_VERSION, InvestigationInput, ApprovalInput, ExecutionInput,
+    RecommendationInput, DemoResetInput, DemoResetResult,
+)
 from .seed import seed, PAYMENT_ROWS, payment_seed_data
 from .service import require, audit, transition, payment_view, investigation_view, audit_view, runs_view
 from .policy import evaluate, permitted_action
@@ -159,12 +162,12 @@ def start_case(db, payment_id):
         return existing,False
     if existing:
         inv=existing
-        inv.state={"investigation_id":inv.id,"payment_id":payment_id,"approval_status":"PENDING","audit_events":[],"evidence":[]}
+        inv.state={"schema_version":CURRENT_SCHEMA_VERSION,"investigation_id":inv.id,"payment_id":payment_id,"approval_status":"PENDING","audit_events":[],"evidence":[]}
         audit(db,inv.id,"INVESTIGATION_RETRIED","Analyst restarted failed investigation.",actor=ANALYST)
     else:
         iid=uid("INV-")
         inv=Investigation(id=iid,payment_id=payment_id,status="OPEN",
-            state={"investigation_id":iid,"payment_id":payment_id,"approval_status":"PENDING","audit_events":[],"evidence":[]})
+            state={"schema_version":CURRENT_SCHEMA_VERSION,"investigation_id":iid,"payment_id":payment_id,"approval_status":"PENDING","audit_events":[],"evidence":[]})
         db.add(inv)
         db.flush()
         audit(db,iid,"INVESTIGATION_CREATED",f"Investigation created for {payment_id}. Synthetic data only.",actor=ANALYST)
@@ -235,7 +238,20 @@ def recommendations(id: str, body: RecommendationInput):
         if not check.allowed or body.action!=permitted_action(p,check):
             raise HTTPException(403,"Deterministic policy prohibits this recommendation")
         r.action=body.action
-        r.data={**r.data,"rationale":body.rationale,"policy_check":check.model_dump()}
+        plan = r.data.get("action_plan", {})
+        r.data={
+            **r.data,
+            "action_plan":{
+                **plan,
+                "action":body.action,
+                "headline":f"Analyst requested {body.action}; awaiting approval.",
+            },
+            "analyst_rationale":body.rationale,
+        }
+        audit(
+            db,id,"POLICY_DECISION","Fresh recommendation policy check recorded.",
+            actor="deterministic policy engine",details=check.model_dump(),
+        )
         audit(db,id,"RECOMMENDATION_REVIEWED",body.rationale,actor=ANALYST,details={"action":body.action})
         db.flush()
         return investigation_view(db,inv)
@@ -256,8 +272,12 @@ def approve(id: str, body: ApprovalInput):
         db.add(Approval(id=uid("APR-"),resolution_id=id,
                data={"approved":body.approved,"comment":body.comment,"analyst":ANALYST,"created_at":now()}))
         r.status=status
-        r.data={**r.data,"approved_by":ANALYST if body.approved else None,"analyst_comment":body.comment,"policy_check":check.model_dump()}
+        r.data={**r.data,"approved_by":ANALYST if body.approved else None,"analyst_comment":body.comment}
         inv.state={**inv.state,"approval_status":status}
+        audit(
+            db,inv.id,"POLICY_DECISION","Fresh approval policy check recorded.",
+            actor="deterministic policy engine",details=check.model_dump(),
+        )
         audit(db,inv.id,"APPROVAL_RECORDED",f"{ANALYST} {status.lower()} {r.action}.",actor=ANALYST,details={"comment":body.comment,"approved":body.approved})
         transition(db,inv,status)
         db.flush()

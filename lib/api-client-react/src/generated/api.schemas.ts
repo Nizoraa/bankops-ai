@@ -83,43 +83,212 @@ export interface ExecutionInput {
 }
 
 export interface Evidence {
+  id: string;
   label: string;
   value: string;
   source: string;
   timestamp: string;
 }
 
+export type RootCauseKind = typeof RootCauseKind[keyof typeof RootCauseKind];
+
+
+export const RootCauseKind = {
+  root_cause_diagnosis: 'root_cause_diagnosis',
+} as const;
+
+export interface RuledOutCause {
+  cause: string;
+  reason: string;
+}
+
 export interface RootCause {
+  kind: RootCauseKind;
+  schema_version: number;
   classification: string;
   confidence: number;
-  explanation: string;
-  supporting_evidence: string[];
-  alternative_causes: string[];
-  requires_human_review: boolean;
+  diagnosis: string;
+  deciding_evidence: string[];
+  ruled_out: RuledOutCause[];
+  open_questions: string[];
+}
+
+export interface PolicyReason {
+  code: string;
+  message: string;
+}
+
+export interface PolicyCheckItem {
+  code: string;
+  passed: boolean;
+  /** @nullable */
+  reason_code: string | null;
 }
 
 export interface PolicyCheck {
   allowed: boolean;
   retry_allowed: boolean;
-  reasons: string[];
+  checks: PolicyCheckItem[];
+  reasons: PolicyReason[];
   rules_checked: string[];
+}
+
+export type InvestigationAgentOutputKind = typeof InvestigationAgentOutputKind[keyof typeof InvestigationAgentOutputKind];
+
+
+export const InvestigationAgentOutputKind = {
+  investigation_facts: 'investigation_facts',
+} as const;
+
+export type InvestigationAgentOutputPaymentData = { [key: string]: unknown };
+
+export type InvestigationAgentOutputPaymentStatus = { [key: string]: unknown };
+
+export type InvestigationAgentOutputAccountData = { [key: string]: unknown };
+
+export type InvestigationAgentOutputTransactionHistoryItem = { [key: string]: unknown };
+
+export type InvestigationAgentOutputRiskSignalsItem = { [key: string]: unknown };
+
+export interface InvestigationAgentOutput {
+  kind: InvestigationAgentOutputKind;
+  schema_version: number;
+  headline: string;
+  payment_data: InvestigationAgentOutputPaymentData;
+  payment_status: InvestigationAgentOutputPaymentStatus;
+  account_data: InvestigationAgentOutputAccountData;
+  transaction_history: InvestigationAgentOutputTransactionHistoryItem[];
+  risk_signals: InvestigationAgentOutputRiskSignalsItem[];
+  evidence: Evidence[];
+}
+
+export type IntelligenceAgentOutputKind = typeof IntelligenceAgentOutputKind[keyof typeof IntelligenceAgentOutputKind];
+
+
+export const IntelligenceAgentOutputKind = {
+  return_code_reference: 'return_code_reference',
+} as const;
+
+export type IntelligenceAgentOutputLookupType = typeof IntelligenceAgentOutputLookupType[keyof typeof IntelligenceAgentOutputLookupType];
+
+
+export const IntelligenceAgentOutputLookupType = {
+  ACH_RETURN_CODE_REFERENCE: 'ACH_RETURN_CODE_REFERENCE',
+} as const;
+
+export interface IntelligenceAgentOutput {
+  kind: IntelligenceAgentOutputKind;
+  schema_version: number;
+  headline: string;
+  lookup_type: IntelligenceAgentOutputLookupType;
+  code: string;
+  definition: string;
+  standard_handling: string;
+  retry_candidate: boolean;
+}
+
+export type RiskAgentOutputKind = typeof RiskAgentOutputKind[keyof typeof RiskAgentOutputKind];
+
+
+export const RiskAgentOutputKind = {
+  risk_policy: 'risk_policy',
+} as const;
+
+export interface RiskAgentOutput {
+  kind: RiskAgentOutputKind;
+  schema_version: number;
+  headline: string;
+  signal_evidence_ids: string[];
+  policy_check: PolicyCheck;
+  permitted_action: string;
+}
+
+export type ResolutionAgentOutputKind = typeof ResolutionAgentOutputKind[keyof typeof ResolutionAgentOutputKind];
+
+
+export const ResolutionAgentOutputKind = {
+  resolution_action_plan: 'resolution_action_plan',
+} as const;
+
+export interface ActionStep {
+  number: number;
+  owner: string;
+  task: string;
+}
+
+export interface ResolutionAgentOutput {
+  kind: ResolutionAgentOutputKind;
+  schema_version: number;
+  headline: string;
+  action: string;
+  next_steps: ActionStep[];
+  if_approved: string;
+  if_rejected: string;
+  recommendation_changes: string[];
 }
 
 export interface Resolution {
   id: string;
   action: string;
-  rationale: string;
   status: string;
-  policy_check: PolicyCheck;
+  action_plan: ResolutionAgentOutput;
+  /** @nullable */
+  analyst_rationale?: string | null;
   /** @nullable */
   analyst_comment?: string | null;
   /** @nullable */
   approved_by?: string | null;
 }
 
-export type InvestigationExecutionResult = { [key: string]: unknown };
+export interface AuditStep {
+  order: number;
+  actor: string;
+  action: string;
+  state: string;
+}
 
-export type AgentRunOutput = { [key: string]: unknown };
+export type AuditAgentOutputKind = typeof AuditAgentOutputKind[keyof typeof AuditAgentOutputKind];
+
+
+export const AuditAgentOutputKind = {
+  audit_record: 'audit_record',
+} as const;
+
+export type AuditAgentOutputExecutionStatus = typeof AuditAgentOutputExecutionStatus[keyof typeof AuditAgentOutputExecutionStatus];
+
+
+export const AuditAgentOutputExecutionStatus = {
+  NOT_EXECUTED: 'NOT_EXECUTED',
+  SIMULATED_EXECUTION: 'SIMULATED_EXECUTION',
+} as const;
+
+export interface AuditAgentOutput {
+  kind: AuditAgentOutputKind;
+  schema_version: number;
+  headline: string;
+  chronology: AuditStep[];
+  current_state: string;
+  execution_status: AuditAgentOutputExecutionStatus;
+}
+
+export type OrchestratorAgentOutputKind = typeof OrchestratorAgentOutputKind[keyof typeof OrchestratorAgentOutputKind];
+
+
+export const OrchestratorAgentOutputKind = {
+  orchestrator_status: 'orchestrator_status',
+} as const;
+
+export interface OrchestratorAgentOutput {
+  kind: OrchestratorAgentOutputKind;
+  schema_version: number;
+  current_status: string;
+  approval_status: string;
+  summary: string;
+}
+
+export type AgentOutput = OrchestratorAgentOutput | InvestigationAgentOutput | IntelligenceAgentOutput | RiskAgentOutput | RootCause | ResolutionAgentOutput | AuditAgentOutput;
+
+export type InvestigationExecutionResult = { [key: string]: unknown };
 
 export interface AgentRun {
   id: string;
@@ -131,7 +300,8 @@ export interface AgentRun {
   /** @nullable */
   duration_ms?: number | null;
   summary: string;
-  output?: AgentRunOutput;
+  output?: AgentOutput;
+  legacy_output?: boolean;
 }
 
 export type AuditEventDetails = { [key: string]: unknown };
@@ -150,6 +320,9 @@ export interface Investigation {
   payment_id: string;
   status: string;
   created_at: string;
+  schema_version: number;
+  /** @nullable */
+  compatibility_notice?: string | null;
   approval_status: string;
   evidence: Evidence[];
   root_cause?: RootCause;

@@ -233,49 +233,188 @@ components:
         idempotency_key: {type: string, minLength: 8}
     Evidence:
       type: object
-      required: [label, value, source, timestamp]
+      required: [id, label, value, source, timestamp]
+      additionalProperties: false
       properties:
+        id: {type: string}
         label: {type: string}
         value: {type: string}
         source: {type: string}
         timestamp: {type: string}
     RootCause:
       type: object
-      required: [classification, confidence, explanation, supporting_evidence, alternative_causes, requires_human_review]
+      required: [kind, schema_version, classification, confidence, diagnosis, deciding_evidence, ruled_out, open_questions]
+      additionalProperties: false
       properties:
+        kind: {type: string, enum: [root_cause_diagnosis]}
+        schema_version: {type: integer}
         classification: {type: string}
         confidence: {type: number}
-        explanation: {type: string}
-        supporting_evidence: {type: array, items: {type: string}}
-        alternative_causes: {type: array, items: {type: string}}
-        requires_human_review: {type: boolean}
+        diagnosis: {type: string}
+        deciding_evidence: {type: array, items: {type: string}}
+        ruled_out: {type: array, items: {$ref: '#/components/schemas/RuledOutCause'}}
+        open_questions: {type: array, items: {type: string}}
+    RuledOutCause:
+      type: object
+      required: [cause, reason]
+      additionalProperties: false
+      properties:
+        cause: {type: string}
+        reason: {type: string}
+    PolicyReason:
+      type: object
+      required: [code, message]
+      additionalProperties: false
+      properties:
+        code: {type: string}
+        message: {type: string}
+    PolicyCheckItem:
+      type: object
+      required: [code, passed, reason_code]
+      additionalProperties: false
+      properties:
+        code: {type: string}
+        passed: {type: boolean}
+        reason_code: {type: [string, 'null']}
     PolicyCheck:
       type: object
-      required: [allowed, retry_allowed, reasons, rules_checked]
+      required: [allowed, retry_allowed, checks, reasons, rules_checked]
+      additionalProperties: false
       properties:
         allowed: {type: boolean}
         retry_allowed: {type: boolean}
-        reasons: {type: array, items: {type: string}}
+        checks: {type: array, items: {$ref: '#/components/schemas/PolicyCheckItem'}}
+        reasons: {type: array, items: {$ref: '#/components/schemas/PolicyReason'}}
         rules_checked: {type: array, items: {type: string}}
+    InvestigationAgentOutput:
+      type: object
+      required: [kind, schema_version, headline, payment_data, payment_status, account_data, transaction_history, risk_signals, evidence]
+      additionalProperties: false
+      properties:
+        kind: {type: string, enum: [investigation_facts]}
+        schema_version: {type: integer}
+        headline: {type: string}
+        payment_data: {type: object, additionalProperties: true}
+        payment_status: {type: object, additionalProperties: true}
+        account_data: {type: object, additionalProperties: true}
+        transaction_history: {type: array, items: {type: object, additionalProperties: true}}
+        risk_signals: {type: array, items: {type: object, additionalProperties: true}}
+        evidence: {type: array, items: {$ref: '#/components/schemas/Evidence'}}
+    IntelligenceAgentOutput:
+      type: object
+      required: [kind, schema_version, headline, lookup_type, code, definition, standard_handling, retry_candidate]
+      additionalProperties: false
+      properties:
+        kind: {type: string, enum: [return_code_reference]}
+        schema_version: {type: integer}
+        headline: {type: string}
+        lookup_type: {type: string, enum: [ACH_RETURN_CODE_REFERENCE]}
+        code: {type: string}
+        definition: {type: string}
+        standard_handling: {type: string}
+        retry_candidate: {type: boolean}
+    RiskAgentOutput:
+      type: object
+      required: [kind, schema_version, headline, signal_evidence_ids, policy_check, permitted_action]
+      additionalProperties: false
+      properties:
+        kind: {type: string, enum: [risk_policy]}
+        schema_version: {type: integer}
+        headline: {type: string}
+        signal_evidence_ids: {type: array, items: {type: string}}
+        policy_check: {$ref: '#/components/schemas/PolicyCheck'}
+        permitted_action: {type: string}
     Resolution:
       type: object
-      required: [id, action, rationale, status, policy_check]
+      required: [id, action, status, action_plan]
       properties:
         id: {type: string}
         action: {type: string}
-        rationale: {type: string}
         status: {type: string}
-        policy_check: {$ref: '#/components/schemas/PolicyCheck'}
+        action_plan: {$ref: '#/components/schemas/ResolutionAgentOutput'}
+        analyst_rationale: {type: [string, 'null']}
         analyst_comment: {type: [string, 'null']}
         approved_by: {type: [string, 'null']}
+    ActionStep:
+      type: object
+      required: [number, owner, task]
+      additionalProperties: false
+      properties:
+        number: {type: integer}
+        owner: {type: string}
+        task: {type: string}
+    ResolutionAgentOutput:
+      type: object
+      required: [kind, schema_version, headline, action, next_steps, if_approved, if_rejected, recommendation_changes]
+      additionalProperties: false
+      properties:
+        kind: {type: string, enum: [resolution_action_plan]}
+        schema_version: {type: integer}
+        headline: {type: string}
+        action: {type: string}
+        next_steps: {type: array, items: {$ref: '#/components/schemas/ActionStep'}}
+        if_approved: {type: string}
+        if_rejected: {type: string}
+        recommendation_changes: {type: array, items: {type: string}}
+    AuditStep:
+      type: object
+      required: [order, actor, action, state]
+      additionalProperties: false
+      properties:
+        order: {type: integer}
+        actor: {type: string}
+        action: {type: string}
+        state: {type: string}
+    AuditAgentOutput:
+      type: object
+      required: [kind, schema_version, headline, chronology, current_state, execution_status]
+      additionalProperties: false
+      properties:
+        kind: {type: string, enum: [audit_record]}
+        schema_version: {type: integer}
+        headline: {type: string}
+        chronology: {type: array, items: {$ref: '#/components/schemas/AuditStep'}}
+        current_state: {type: string}
+        execution_status: {type: string, enum: [NOT_EXECUTED, SIMULATED_EXECUTION]}
+    OrchestratorAgentOutput:
+      type: object
+      required: [kind, schema_version, current_status, approval_status, summary]
+      additionalProperties: false
+      properties:
+        kind: {type: string, enum: [orchestrator_status]}
+        schema_version: {type: integer}
+        current_status: {type: string}
+        approval_status: {type: string}
+        summary: {type: string}
+    AgentOutput:
+      oneOf:
+        - {$ref: '#/components/schemas/OrchestratorAgentOutput'}
+        - {$ref: '#/components/schemas/InvestigationAgentOutput'}
+        - {$ref: '#/components/schemas/IntelligenceAgentOutput'}
+        - {$ref: '#/components/schemas/RiskAgentOutput'}
+        - {$ref: '#/components/schemas/RootCause'}
+        - {$ref: '#/components/schemas/ResolutionAgentOutput'}
+        - {$ref: '#/components/schemas/AuditAgentOutput'}
+      discriminator:
+        propertyName: kind
+        mapping:
+          orchestrator_status: '#/components/schemas/OrchestratorAgentOutput'
+          investigation_facts: '#/components/schemas/InvestigationAgentOutput'
+          return_code_reference: '#/components/schemas/IntelligenceAgentOutput'
+          risk_policy: '#/components/schemas/RiskAgentOutput'
+          root_cause_diagnosis: '#/components/schemas/RootCause'
+          resolution_action_plan: '#/components/schemas/ResolutionAgentOutput'
+          audit_record: '#/components/schemas/AuditAgentOutput'
     Investigation:
       type: object
-      required: [id, payment_id, status, created_at, approval_status, evidence, agent_runs, audit_events]
+      required: [id, payment_id, status, created_at, schema_version, approval_status, evidence, agent_runs, audit_events]
       properties:
         id: {type: string}
         payment_id: {type: string}
         status: {type: string}
         created_at: {type: string}
+        schema_version: {type: integer}
+        compatibility_notice: {type: [string, 'null']}
         approval_status: {type: string}
         evidence: {type: array, items: {$ref: '#/components/schemas/Evidence'}}
         root_cause: {$ref: '#/components/schemas/RootCause'}
@@ -296,7 +435,8 @@ components:
         completed_at: {type: [string, 'null']}
         duration_ms: {type: [integer, 'null']}
         summary: {type: string}
-        output: {type: object, additionalProperties: true}
+        output: {$ref: '#/components/schemas/AgentOutput'}
+        legacy_output: {type: boolean}
     AuditEvent:
       type: object
       required: [id, event_type, actor, message, created_at]

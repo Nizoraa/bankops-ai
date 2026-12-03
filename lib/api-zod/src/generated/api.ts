@@ -99,32 +99,48 @@ export const StartInvestigationResponse = zod.object({
   "payment_id": zod.string(),
   "status": zod.string(),
   "created_at": zod.string(),
+  "schema_version": zod.int(),
+  "compatibility_notice": zod.string().nullish(),
   "approval_status": zod.string(),
   "evidence": zod.array(zod.object({
+  "id": zod.string(),
   "label": zod.string(),
   "value": zod.string(),
   "source": zod.string(),
   "timestamp": zod.string()
 })),
   "root_cause": zod.object({
+  "kind": zod.enum(['root_cause_diagnosis']),
+  "schema_version": zod.int(),
   "classification": zod.string(),
   "confidence": zod.number(),
-  "explanation": zod.string(),
-  "supporting_evidence": zod.array(zod.string()),
-  "alternative_causes": zod.array(zod.string()),
-  "requires_human_review": zod.boolean()
+  "diagnosis": zod.string(),
+  "deciding_evidence": zod.array(zod.string()),
+  "ruled_out": zod.array(zod.object({
+  "cause": zod.string(),
+  "reason": zod.string()
+})),
+  "open_questions": zod.array(zod.string())
 }).optional(),
   "resolution": zod.object({
   "id": zod.string(),
   "action": zod.string(),
-  "rationale": zod.string(),
   "status": zod.string(),
-  "policy_check": zod.object({
-  "allowed": zod.boolean(),
-  "retry_allowed": zod.boolean(),
-  "reasons": zod.array(zod.string()),
-  "rules_checked": zod.array(zod.string())
+  "action_plan": zod.object({
+  "kind": zod.enum(['resolution_action_plan']),
+  "schema_version": zod.int(),
+  "headline": zod.string(),
+  "action": zod.string(),
+  "next_steps": zod.array(zod.object({
+  "number": zod.int(),
+  "owner": zod.string(),
+  "task": zod.string()
+})),
+  "if_approved": zod.string(),
+  "if_rejected": zod.string(),
+  "recommendation_changes": zod.array(zod.string())
 }),
+  "analyst_rationale": zod.string().nullish(),
   "analyst_comment": zod.string().nullish(),
   "approved_by": zod.string().nullish()
 }).optional(),
@@ -139,7 +155,96 @@ export const StartInvestigationResponse = zod.object({
   "completed_at": zod.string().nullish(),
   "duration_ms": zod.int().nullish(),
   "summary": zod.string(),
-  "output": zod.record(zod.string(), zod.unknown()).optional()
+  "output": zod.union([zod.object({
+  "kind": zod.enum(['orchestrator_status']),
+  "schema_version": zod.int(),
+  "current_status": zod.string(),
+  "approval_status": zod.string(),
+  "summary": zod.string()
+}),zod.object({
+  "kind": zod.enum(['investigation_facts']),
+  "schema_version": zod.int(),
+  "headline": zod.string(),
+  "payment_data": zod.record(zod.string(), zod.unknown()),
+  "payment_status": zod.record(zod.string(), zod.unknown()),
+  "account_data": zod.record(zod.string(), zod.unknown()),
+  "transaction_history": zod.array(zod.record(zod.string(), zod.unknown())),
+  "risk_signals": zod.array(zod.record(zod.string(), zod.unknown())),
+  "evidence": zod.array(zod.object({
+  "id": zod.string(),
+  "label": zod.string(),
+  "value": zod.string(),
+  "source": zod.string(),
+  "timestamp": zod.string()
+}))
+}),zod.object({
+  "kind": zod.enum(['return_code_reference']),
+  "schema_version": zod.int(),
+  "headline": zod.string(),
+  "lookup_type": zod.enum(['ACH_RETURN_CODE_REFERENCE']),
+  "code": zod.string(),
+  "definition": zod.string(),
+  "standard_handling": zod.string(),
+  "retry_candidate": zod.boolean()
+}),zod.object({
+  "kind": zod.enum(['risk_policy']),
+  "schema_version": zod.int(),
+  "headline": zod.string(),
+  "signal_evidence_ids": zod.array(zod.string()),
+  "policy_check": zod.object({
+  "allowed": zod.boolean(),
+  "retry_allowed": zod.boolean(),
+  "checks": zod.array(zod.object({
+  "code": zod.string(),
+  "passed": zod.boolean(),
+  "reason_code": zod.string().nullable()
+})),
+  "reasons": zod.array(zod.object({
+  "code": zod.string(),
+  "message": zod.string()
+})),
+  "rules_checked": zod.array(zod.string())
+}),
+  "permitted_action": zod.string()
+}),zod.object({
+  "kind": zod.enum(['root_cause_diagnosis']),
+  "schema_version": zod.int(),
+  "classification": zod.string(),
+  "confidence": zod.number(),
+  "diagnosis": zod.string(),
+  "deciding_evidence": zod.array(zod.string()),
+  "ruled_out": zod.array(zod.object({
+  "cause": zod.string(),
+  "reason": zod.string()
+})),
+  "open_questions": zod.array(zod.string())
+}),zod.object({
+  "kind": zod.enum(['resolution_action_plan']),
+  "schema_version": zod.int(),
+  "headline": zod.string(),
+  "action": zod.string(),
+  "next_steps": zod.array(zod.object({
+  "number": zod.int(),
+  "owner": zod.string(),
+  "task": zod.string()
+})),
+  "if_approved": zod.string(),
+  "if_rejected": zod.string(),
+  "recommendation_changes": zod.array(zod.string())
+}),zod.object({
+  "kind": zod.enum(['audit_record']),
+  "schema_version": zod.int(),
+  "headline": zod.string(),
+  "chronology": zod.array(zod.object({
+  "order": zod.int(),
+  "actor": zod.string(),
+  "action": zod.string(),
+  "state": zod.string()
+})),
+  "current_state": zod.string(),
+  "execution_status": zod.enum(['NOT_EXECUTED', 'SIMULATED_EXECUTION'])
+})]).optional(),
+  "legacy_output": zod.boolean().optional()
 })),
   "audit_events": zod.array(zod.object({
   "id": zod.string(),
@@ -166,32 +271,48 @@ export const GetInvestigationResponse = zod.object({
   "payment_id": zod.string(),
   "status": zod.string(),
   "created_at": zod.string(),
+  "schema_version": zod.int(),
+  "compatibility_notice": zod.string().nullish(),
   "approval_status": zod.string(),
   "evidence": zod.array(zod.object({
+  "id": zod.string(),
   "label": zod.string(),
   "value": zod.string(),
   "source": zod.string(),
   "timestamp": zod.string()
 })),
   "root_cause": zod.object({
+  "kind": zod.enum(['root_cause_diagnosis']),
+  "schema_version": zod.int(),
   "classification": zod.string(),
   "confidence": zod.number(),
-  "explanation": zod.string(),
-  "supporting_evidence": zod.array(zod.string()),
-  "alternative_causes": zod.array(zod.string()),
-  "requires_human_review": zod.boolean()
+  "diagnosis": zod.string(),
+  "deciding_evidence": zod.array(zod.string()),
+  "ruled_out": zod.array(zod.object({
+  "cause": zod.string(),
+  "reason": zod.string()
+})),
+  "open_questions": zod.array(zod.string())
 }).optional(),
   "resolution": zod.object({
   "id": zod.string(),
   "action": zod.string(),
-  "rationale": zod.string(),
   "status": zod.string(),
-  "policy_check": zod.object({
-  "allowed": zod.boolean(),
-  "retry_allowed": zod.boolean(),
-  "reasons": zod.array(zod.string()),
-  "rules_checked": zod.array(zod.string())
+  "action_plan": zod.object({
+  "kind": zod.enum(['resolution_action_plan']),
+  "schema_version": zod.int(),
+  "headline": zod.string(),
+  "action": zod.string(),
+  "next_steps": zod.array(zod.object({
+  "number": zod.int(),
+  "owner": zod.string(),
+  "task": zod.string()
+})),
+  "if_approved": zod.string(),
+  "if_rejected": zod.string(),
+  "recommendation_changes": zod.array(zod.string())
 }),
+  "analyst_rationale": zod.string().nullish(),
   "analyst_comment": zod.string().nullish(),
   "approved_by": zod.string().nullish()
 }).optional(),
@@ -206,7 +327,96 @@ export const GetInvestigationResponse = zod.object({
   "completed_at": zod.string().nullish(),
   "duration_ms": zod.int().nullish(),
   "summary": zod.string(),
-  "output": zod.record(zod.string(), zod.unknown()).optional()
+  "output": zod.union([zod.object({
+  "kind": zod.enum(['orchestrator_status']),
+  "schema_version": zod.int(),
+  "current_status": zod.string(),
+  "approval_status": zod.string(),
+  "summary": zod.string()
+}),zod.object({
+  "kind": zod.enum(['investigation_facts']),
+  "schema_version": zod.int(),
+  "headline": zod.string(),
+  "payment_data": zod.record(zod.string(), zod.unknown()),
+  "payment_status": zod.record(zod.string(), zod.unknown()),
+  "account_data": zod.record(zod.string(), zod.unknown()),
+  "transaction_history": zod.array(zod.record(zod.string(), zod.unknown())),
+  "risk_signals": zod.array(zod.record(zod.string(), zod.unknown())),
+  "evidence": zod.array(zod.object({
+  "id": zod.string(),
+  "label": zod.string(),
+  "value": zod.string(),
+  "source": zod.string(),
+  "timestamp": zod.string()
+}))
+}),zod.object({
+  "kind": zod.enum(['return_code_reference']),
+  "schema_version": zod.int(),
+  "headline": zod.string(),
+  "lookup_type": zod.enum(['ACH_RETURN_CODE_REFERENCE']),
+  "code": zod.string(),
+  "definition": zod.string(),
+  "standard_handling": zod.string(),
+  "retry_candidate": zod.boolean()
+}),zod.object({
+  "kind": zod.enum(['risk_policy']),
+  "schema_version": zod.int(),
+  "headline": zod.string(),
+  "signal_evidence_ids": zod.array(zod.string()),
+  "policy_check": zod.object({
+  "allowed": zod.boolean(),
+  "retry_allowed": zod.boolean(),
+  "checks": zod.array(zod.object({
+  "code": zod.string(),
+  "passed": zod.boolean(),
+  "reason_code": zod.string().nullable()
+})),
+  "reasons": zod.array(zod.object({
+  "code": zod.string(),
+  "message": zod.string()
+})),
+  "rules_checked": zod.array(zod.string())
+}),
+  "permitted_action": zod.string()
+}),zod.object({
+  "kind": zod.enum(['root_cause_diagnosis']),
+  "schema_version": zod.int(),
+  "classification": zod.string(),
+  "confidence": zod.number(),
+  "diagnosis": zod.string(),
+  "deciding_evidence": zod.array(zod.string()),
+  "ruled_out": zod.array(zod.object({
+  "cause": zod.string(),
+  "reason": zod.string()
+})),
+  "open_questions": zod.array(zod.string())
+}),zod.object({
+  "kind": zod.enum(['resolution_action_plan']),
+  "schema_version": zod.int(),
+  "headline": zod.string(),
+  "action": zod.string(),
+  "next_steps": zod.array(zod.object({
+  "number": zod.int(),
+  "owner": zod.string(),
+  "task": zod.string()
+})),
+  "if_approved": zod.string(),
+  "if_rejected": zod.string(),
+  "recommendation_changes": zod.array(zod.string())
+}),zod.object({
+  "kind": zod.enum(['audit_record']),
+  "schema_version": zod.int(),
+  "headline": zod.string(),
+  "chronology": zod.array(zod.object({
+  "order": zod.int(),
+  "actor": zod.string(),
+  "action": zod.string(),
+  "state": zod.string()
+})),
+  "current_state": zod.string(),
+  "execution_status": zod.enum(['NOT_EXECUTED', 'SIMULATED_EXECUTION'])
+})]).optional(),
+  "legacy_output": zod.boolean().optional()
 })),
   "audit_events": zod.array(zod.object({
   "id": zod.string(),
@@ -231,7 +441,96 @@ export const GetTimelineResponseItem = zod.object({
   "completed_at": zod.string().nullish(),
   "duration_ms": zod.int().nullish(),
   "summary": zod.string(),
-  "output": zod.record(zod.string(), zod.unknown()).optional()
+  "output": zod.union([zod.object({
+  "kind": zod.enum(['orchestrator_status']),
+  "schema_version": zod.int(),
+  "current_status": zod.string(),
+  "approval_status": zod.string(),
+  "summary": zod.string()
+}),zod.object({
+  "kind": zod.enum(['investigation_facts']),
+  "schema_version": zod.int(),
+  "headline": zod.string(),
+  "payment_data": zod.record(zod.string(), zod.unknown()),
+  "payment_status": zod.record(zod.string(), zod.unknown()),
+  "account_data": zod.record(zod.string(), zod.unknown()),
+  "transaction_history": zod.array(zod.record(zod.string(), zod.unknown())),
+  "risk_signals": zod.array(zod.record(zod.string(), zod.unknown())),
+  "evidence": zod.array(zod.object({
+  "id": zod.string(),
+  "label": zod.string(),
+  "value": zod.string(),
+  "source": zod.string(),
+  "timestamp": zod.string()
+}))
+}),zod.object({
+  "kind": zod.enum(['return_code_reference']),
+  "schema_version": zod.int(),
+  "headline": zod.string(),
+  "lookup_type": zod.enum(['ACH_RETURN_CODE_REFERENCE']),
+  "code": zod.string(),
+  "definition": zod.string(),
+  "standard_handling": zod.string(),
+  "retry_candidate": zod.boolean()
+}),zod.object({
+  "kind": zod.enum(['risk_policy']),
+  "schema_version": zod.int(),
+  "headline": zod.string(),
+  "signal_evidence_ids": zod.array(zod.string()),
+  "policy_check": zod.object({
+  "allowed": zod.boolean(),
+  "retry_allowed": zod.boolean(),
+  "checks": zod.array(zod.object({
+  "code": zod.string(),
+  "passed": zod.boolean(),
+  "reason_code": zod.string().nullable()
+})),
+  "reasons": zod.array(zod.object({
+  "code": zod.string(),
+  "message": zod.string()
+})),
+  "rules_checked": zod.array(zod.string())
+}),
+  "permitted_action": zod.string()
+}),zod.object({
+  "kind": zod.enum(['root_cause_diagnosis']),
+  "schema_version": zod.int(),
+  "classification": zod.string(),
+  "confidence": zod.number(),
+  "diagnosis": zod.string(),
+  "deciding_evidence": zod.array(zod.string()),
+  "ruled_out": zod.array(zod.object({
+  "cause": zod.string(),
+  "reason": zod.string()
+})),
+  "open_questions": zod.array(zod.string())
+}),zod.object({
+  "kind": zod.enum(['resolution_action_plan']),
+  "schema_version": zod.int(),
+  "headline": zod.string(),
+  "action": zod.string(),
+  "next_steps": zod.array(zod.object({
+  "number": zod.int(),
+  "owner": zod.string(),
+  "task": zod.string()
+})),
+  "if_approved": zod.string(),
+  "if_rejected": zod.string(),
+  "recommendation_changes": zod.array(zod.string())
+}),zod.object({
+  "kind": zod.enum(['audit_record']),
+  "schema_version": zod.int(),
+  "headline": zod.string(),
+  "chronology": zod.array(zod.object({
+  "order": zod.int(),
+  "actor": zod.string(),
+  "action": zod.string(),
+  "state": zod.string()
+})),
+  "current_state": zod.string(),
+  "execution_status": zod.enum(['NOT_EXECUTED', 'SIMULATED_EXECUTION'])
+})]).optional(),
+  "legacy_output": zod.boolean().optional()
 })
 export const GetTimelineResponse = zod.array(GetTimelineResponseItem)
 
@@ -269,32 +568,48 @@ export const ApproveResolutionResponse = zod.object({
   "payment_id": zod.string(),
   "status": zod.string(),
   "created_at": zod.string(),
+  "schema_version": zod.int(),
+  "compatibility_notice": zod.string().nullish(),
   "approval_status": zod.string(),
   "evidence": zod.array(zod.object({
+  "id": zod.string(),
   "label": zod.string(),
   "value": zod.string(),
   "source": zod.string(),
   "timestamp": zod.string()
 })),
   "root_cause": zod.object({
+  "kind": zod.enum(['root_cause_diagnosis']),
+  "schema_version": zod.int(),
   "classification": zod.string(),
   "confidence": zod.number(),
-  "explanation": zod.string(),
-  "supporting_evidence": zod.array(zod.string()),
-  "alternative_causes": zod.array(zod.string()),
-  "requires_human_review": zod.boolean()
+  "diagnosis": zod.string(),
+  "deciding_evidence": zod.array(zod.string()),
+  "ruled_out": zod.array(zod.object({
+  "cause": zod.string(),
+  "reason": zod.string()
+})),
+  "open_questions": zod.array(zod.string())
 }).optional(),
   "resolution": zod.object({
   "id": zod.string(),
   "action": zod.string(),
-  "rationale": zod.string(),
   "status": zod.string(),
-  "policy_check": zod.object({
-  "allowed": zod.boolean(),
-  "retry_allowed": zod.boolean(),
-  "reasons": zod.array(zod.string()),
-  "rules_checked": zod.array(zod.string())
+  "action_plan": zod.object({
+  "kind": zod.enum(['resolution_action_plan']),
+  "schema_version": zod.int(),
+  "headline": zod.string(),
+  "action": zod.string(),
+  "next_steps": zod.array(zod.object({
+  "number": zod.int(),
+  "owner": zod.string(),
+  "task": zod.string()
+})),
+  "if_approved": zod.string(),
+  "if_rejected": zod.string(),
+  "recommendation_changes": zod.array(zod.string())
 }),
+  "analyst_rationale": zod.string().nullish(),
   "analyst_comment": zod.string().nullish(),
   "approved_by": zod.string().nullish()
 }).optional(),
@@ -309,7 +624,96 @@ export const ApproveResolutionResponse = zod.object({
   "completed_at": zod.string().nullish(),
   "duration_ms": zod.int().nullish(),
   "summary": zod.string(),
-  "output": zod.record(zod.string(), zod.unknown()).optional()
+  "output": zod.union([zod.object({
+  "kind": zod.enum(['orchestrator_status']),
+  "schema_version": zod.int(),
+  "current_status": zod.string(),
+  "approval_status": zod.string(),
+  "summary": zod.string()
+}),zod.object({
+  "kind": zod.enum(['investigation_facts']),
+  "schema_version": zod.int(),
+  "headline": zod.string(),
+  "payment_data": zod.record(zod.string(), zod.unknown()),
+  "payment_status": zod.record(zod.string(), zod.unknown()),
+  "account_data": zod.record(zod.string(), zod.unknown()),
+  "transaction_history": zod.array(zod.record(zod.string(), zod.unknown())),
+  "risk_signals": zod.array(zod.record(zod.string(), zod.unknown())),
+  "evidence": zod.array(zod.object({
+  "id": zod.string(),
+  "label": zod.string(),
+  "value": zod.string(),
+  "source": zod.string(),
+  "timestamp": zod.string()
+}))
+}),zod.object({
+  "kind": zod.enum(['return_code_reference']),
+  "schema_version": zod.int(),
+  "headline": zod.string(),
+  "lookup_type": zod.enum(['ACH_RETURN_CODE_REFERENCE']),
+  "code": zod.string(),
+  "definition": zod.string(),
+  "standard_handling": zod.string(),
+  "retry_candidate": zod.boolean()
+}),zod.object({
+  "kind": zod.enum(['risk_policy']),
+  "schema_version": zod.int(),
+  "headline": zod.string(),
+  "signal_evidence_ids": zod.array(zod.string()),
+  "policy_check": zod.object({
+  "allowed": zod.boolean(),
+  "retry_allowed": zod.boolean(),
+  "checks": zod.array(zod.object({
+  "code": zod.string(),
+  "passed": zod.boolean(),
+  "reason_code": zod.string().nullable()
+})),
+  "reasons": zod.array(zod.object({
+  "code": zod.string(),
+  "message": zod.string()
+})),
+  "rules_checked": zod.array(zod.string())
+}),
+  "permitted_action": zod.string()
+}),zod.object({
+  "kind": zod.enum(['root_cause_diagnosis']),
+  "schema_version": zod.int(),
+  "classification": zod.string(),
+  "confidence": zod.number(),
+  "diagnosis": zod.string(),
+  "deciding_evidence": zod.array(zod.string()),
+  "ruled_out": zod.array(zod.object({
+  "cause": zod.string(),
+  "reason": zod.string()
+})),
+  "open_questions": zod.array(zod.string())
+}),zod.object({
+  "kind": zod.enum(['resolution_action_plan']),
+  "schema_version": zod.int(),
+  "headline": zod.string(),
+  "action": zod.string(),
+  "next_steps": zod.array(zod.object({
+  "number": zod.int(),
+  "owner": zod.string(),
+  "task": zod.string()
+})),
+  "if_approved": zod.string(),
+  "if_rejected": zod.string(),
+  "recommendation_changes": zod.array(zod.string())
+}),zod.object({
+  "kind": zod.enum(['audit_record']),
+  "schema_version": zod.int(),
+  "headline": zod.string(),
+  "chronology": zod.array(zod.object({
+  "order": zod.int(),
+  "actor": zod.string(),
+  "action": zod.string(),
+  "state": zod.string()
+})),
+  "current_state": zod.string(),
+  "execution_status": zod.enum(['NOT_EXECUTED', 'SIMULATED_EXECUTION'])
+})]).optional(),
+  "legacy_output": zod.boolean().optional()
 })),
   "audit_events": zod.array(zod.object({
   "id": zod.string(),
@@ -339,32 +743,48 @@ export const ExecuteResolutionResponse = zod.object({
   "payment_id": zod.string(),
   "status": zod.string(),
   "created_at": zod.string(),
+  "schema_version": zod.int(),
+  "compatibility_notice": zod.string().nullish(),
   "approval_status": zod.string(),
   "evidence": zod.array(zod.object({
+  "id": zod.string(),
   "label": zod.string(),
   "value": zod.string(),
   "source": zod.string(),
   "timestamp": zod.string()
 })),
   "root_cause": zod.object({
+  "kind": zod.enum(['root_cause_diagnosis']),
+  "schema_version": zod.int(),
   "classification": zod.string(),
   "confidence": zod.number(),
-  "explanation": zod.string(),
-  "supporting_evidence": zod.array(zod.string()),
-  "alternative_causes": zod.array(zod.string()),
-  "requires_human_review": zod.boolean()
+  "diagnosis": zod.string(),
+  "deciding_evidence": zod.array(zod.string()),
+  "ruled_out": zod.array(zod.object({
+  "cause": zod.string(),
+  "reason": zod.string()
+})),
+  "open_questions": zod.array(zod.string())
 }).optional(),
   "resolution": zod.object({
   "id": zod.string(),
   "action": zod.string(),
-  "rationale": zod.string(),
   "status": zod.string(),
-  "policy_check": zod.object({
-  "allowed": zod.boolean(),
-  "retry_allowed": zod.boolean(),
-  "reasons": zod.array(zod.string()),
-  "rules_checked": zod.array(zod.string())
+  "action_plan": zod.object({
+  "kind": zod.enum(['resolution_action_plan']),
+  "schema_version": zod.int(),
+  "headline": zod.string(),
+  "action": zod.string(),
+  "next_steps": zod.array(zod.object({
+  "number": zod.int(),
+  "owner": zod.string(),
+  "task": zod.string()
+})),
+  "if_approved": zod.string(),
+  "if_rejected": zod.string(),
+  "recommendation_changes": zod.array(zod.string())
 }),
+  "analyst_rationale": zod.string().nullish(),
   "analyst_comment": zod.string().nullish(),
   "approved_by": zod.string().nullish()
 }).optional(),
@@ -379,7 +799,96 @@ export const ExecuteResolutionResponse = zod.object({
   "completed_at": zod.string().nullish(),
   "duration_ms": zod.int().nullish(),
   "summary": zod.string(),
-  "output": zod.record(zod.string(), zod.unknown()).optional()
+  "output": zod.union([zod.object({
+  "kind": zod.enum(['orchestrator_status']),
+  "schema_version": zod.int(),
+  "current_status": zod.string(),
+  "approval_status": zod.string(),
+  "summary": zod.string()
+}),zod.object({
+  "kind": zod.enum(['investigation_facts']),
+  "schema_version": zod.int(),
+  "headline": zod.string(),
+  "payment_data": zod.record(zod.string(), zod.unknown()),
+  "payment_status": zod.record(zod.string(), zod.unknown()),
+  "account_data": zod.record(zod.string(), zod.unknown()),
+  "transaction_history": zod.array(zod.record(zod.string(), zod.unknown())),
+  "risk_signals": zod.array(zod.record(zod.string(), zod.unknown())),
+  "evidence": zod.array(zod.object({
+  "id": zod.string(),
+  "label": zod.string(),
+  "value": zod.string(),
+  "source": zod.string(),
+  "timestamp": zod.string()
+}))
+}),zod.object({
+  "kind": zod.enum(['return_code_reference']),
+  "schema_version": zod.int(),
+  "headline": zod.string(),
+  "lookup_type": zod.enum(['ACH_RETURN_CODE_REFERENCE']),
+  "code": zod.string(),
+  "definition": zod.string(),
+  "standard_handling": zod.string(),
+  "retry_candidate": zod.boolean()
+}),zod.object({
+  "kind": zod.enum(['risk_policy']),
+  "schema_version": zod.int(),
+  "headline": zod.string(),
+  "signal_evidence_ids": zod.array(zod.string()),
+  "policy_check": zod.object({
+  "allowed": zod.boolean(),
+  "retry_allowed": zod.boolean(),
+  "checks": zod.array(zod.object({
+  "code": zod.string(),
+  "passed": zod.boolean(),
+  "reason_code": zod.string().nullable()
+})),
+  "reasons": zod.array(zod.object({
+  "code": zod.string(),
+  "message": zod.string()
+})),
+  "rules_checked": zod.array(zod.string())
+}),
+  "permitted_action": zod.string()
+}),zod.object({
+  "kind": zod.enum(['root_cause_diagnosis']),
+  "schema_version": zod.int(),
+  "classification": zod.string(),
+  "confidence": zod.number(),
+  "diagnosis": zod.string(),
+  "deciding_evidence": zod.array(zod.string()),
+  "ruled_out": zod.array(zod.object({
+  "cause": zod.string(),
+  "reason": zod.string()
+})),
+  "open_questions": zod.array(zod.string())
+}),zod.object({
+  "kind": zod.enum(['resolution_action_plan']),
+  "schema_version": zod.int(),
+  "headline": zod.string(),
+  "action": zod.string(),
+  "next_steps": zod.array(zod.object({
+  "number": zod.int(),
+  "owner": zod.string(),
+  "task": zod.string()
+})),
+  "if_approved": zod.string(),
+  "if_rejected": zod.string(),
+  "recommendation_changes": zod.array(zod.string())
+}),zod.object({
+  "kind": zod.enum(['audit_record']),
+  "schema_version": zod.int(),
+  "headline": zod.string(),
+  "chronology": zod.array(zod.object({
+  "order": zod.int(),
+  "actor": zod.string(),
+  "action": zod.string(),
+  "state": zod.string()
+})),
+  "current_state": zod.string(),
+  "execution_status": zod.enum(['NOT_EXECUTED', 'SIMULATED_EXECUTION'])
+})]).optional(),
+  "legacy_output": zod.boolean().optional()
 })),
   "audit_events": zod.array(zod.object({
   "id": zod.string(),
