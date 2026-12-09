@@ -2,6 +2,10 @@
 
 **An agentic payment-operations platform that investigates failed ACH payments, explains why they failed, and recommends a policy-compliant fix. It acts only after a human analyst approves.**
 
+### ▶ [Try the live demo](https://neighboring-rowdy-pcboard.replit.app/)
+
+Click **Reset demo** first, then open **PAY-10482** (routine fix), **PAY-10491** (blocked and escalated) and **PAY-10503** (safe retry). The demo is shared and public, so usage limits apply. See [section 4](#4-what-it-does-a-case-walkthrough) for what to look for.
+
 > ⚠️ **Portfolio demo, synthetic data only.** No real customers, bank connections, payment rails or money movement. Every "execution" is a recorded simulation.
 
 ---
@@ -182,7 +186,7 @@ Hands-on testing of the agents found real product issues. Each was fixed and cov
 
 ## 9. Running it
 
-**Quickest:** open the project on Replit, run the **API Server** and **BankOps AI** workflows, and open the preview. API docs are at `/docs`.
+**Quickest:** use the [live demo](https://neighboring-rowdy-pcboard.replit.app/). API docs are at [`/docs`](https://neighboring-rowdy-pcboard.replit.app/docs). To run your own copy, open the project on Replit, run the **API Server** and **BankOps AI** workflows, and open the preview.
 
 **Locally** (needs Python 3.12 with `uv`, Node with `pnpm`, and PostgreSQL):
 
@@ -208,7 +212,7 @@ Environment variables: `DATABASE_URL`, plus an OpenAI-compatible endpoint in `AI
 - **Observability:** token usage, latency and tool-call tracing for each agent
 - **Production readiness:** authentication and role-based access with separation of duties, a durable job queue, and cloud deployment
 
-**Limitations (deliberate for a demo):** the analyst identity is a fixed demo session, not real authentication. Confidence scores are model assessments, not calibrated probabilities. The audit trail is append-only at the application level, not a tamper-proof ledger. This is not production banking software, so don't load real customer data into it.
+**Limitations (deliberate for a demo):** the analyst identity is a fixed demo session, not real authentication. Confidence scores are model assessments, not calibrated probabilities. The audit trail is append-only at the application level, not a tamper-proof ledger. This is not production banking software, so don't load real customer data into it. The public demo is a single shared instance with per-visitor and daily limits on AI-driven investigations to keep costs bounded, so one visitor's Reset demo affects everyone viewing it.
 
 ---
 
