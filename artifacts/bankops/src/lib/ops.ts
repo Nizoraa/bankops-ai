@@ -44,8 +44,12 @@ export const toneClass: Record<Tone, string> = {
 
 export const errMsg = (e: unknown) => {
   if (!e) return "Unknown error";
-  const anyE = e as { message?: string; data?: { detail?: unknown } };
-  const d = anyE.data?.detail;
+  const anyE = e as {
+    message?: string;
+    data?: { detail?: unknown };
+    response?: { data?: { detail?: unknown } };
+  };
+  const d = anyE.data?.detail ?? anyE.response?.data?.detail;
   if (typeof d === "string") return d;
   return anyE.message || "Request failed";
 };

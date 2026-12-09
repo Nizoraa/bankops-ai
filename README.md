@@ -200,7 +200,7 @@ Environment variables: `DATABASE_URL`, plus an OpenAI-compatible endpoint in `AI
 
 ## 10. Status, roadmap and limitations
 
-**Milestone 1 (this repo): complete.** End-to-end ACH exception handling with six specialist agents, a deterministic policy engine, human approval, idempotent simulated execution, an append-only audit trail, a resettable demo and 49 automated tests.
+**Milestone 1 (this repo): complete.** End-to-end ACH exception handling with six specialist agents, a deterministic policy engine, human approval, idempotent simulated execution, an append-only audit trail, a resettable demo and 55 automated tests.
 
 **Next:**
 - **Milestone 2:** a RAG knowledge base (ACH rules and synthetic resolution playbooks, using pgvector) with citations in agent output
@@ -209,6 +209,8 @@ Environment variables: `DATABASE_URL`, plus an OpenAI-compatible endpoint in `AI
 - **Production readiness:** authentication and role-based access with separation of duties, a durable job queue, and cloud deployment
 
 **Limitations (deliberate for a demo):** the analyst identity is a fixed demo session, not real authentication. Confidence scores are model assessments, not calibrated probabilities. The audit trail is append-only at the application level, not a tamper-proof ledger. This is not production banking software, so don't load real customer data into it.
+
+**Shared public demo usage limits:** each visitor IP can start 10 new single-case investigations per rolling hour, run “Investigate all open” once every 30 minutes, and reset the demo once every 2 minutes. Batch runs also have a shared 10-minute cooldown across visitors. All visitors share a cap of 300 new investigations per UTC day, including cases started in batches. Viewing existing cases, approvals and simulated executions are not throttled. These counters are in memory for the single demo instance and reset when that server process restarts.
 
 ---
 

@@ -13,6 +13,10 @@ export const HealthCheckResponse = zod.object({
 })
 
 
+export const getDashboardResponseBatchCooldownRemainingSecondsMin = 0;
+
+
+
 export const GetDashboardResponse = zod.object({
   "counts": zod.record(zod.string(), zod.int()),
   "total_amount": zod.number(),
@@ -23,7 +27,8 @@ export const GetDashboardResponse = zod.object({
   "payment_id": zod.string(),
   "title": zod.string(),
   "description": zod.string()
-}))
+})),
+  "batch_cooldown_remaining_seconds": zod.int().min(getDashboardResponseBatchCooldownRemainingSecondsMin)
 })
 
 

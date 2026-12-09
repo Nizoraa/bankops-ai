@@ -13,7 +13,7 @@ from .schemas import (
 from .seed import seed, PAYMENT_ROWS, payment_seed_data
 from .service import require, audit, transition, payment_view, investigation_view, audit_view, runs_view
 from .policy import evaluate, permitted_action
-from . import runtime
+from . import demo_limits, runtime
 
 ANALYST = "Morgan Chen"
 
@@ -50,24 +50,37 @@ async def demo_headers(request: Request, call_next):
     response.headers["Cache-Control"]="no-store"
     return response
 
+def rate_limit_error(error: demo_limits.DemoLimitReached) -> HTTPException:
+    return HTTPException(
+        status_code=429,
+        detail=error.message,
+        headers={"Retry-After": str(error.retry_after_seconds)},
+    )
+
 @app.get("/api/healthz")
 def health():
     return {"status":"ok"}
 
 @api.get("/dashboard")
-def dashboard():
+def dashboard(request: Request):
     with Session() as db:
         counts={k:0 for k in ["OPEN","INVESTIGATING","AWAITING_APPROVAL","APPROVED","ESCALATED","RESOLVED","REJECTED","FAILED"]}
         counts.update(dict(db.execute(select(Payment.status,func.count()).group_by(Payment.status)).all()))
         return {"counts":counts,"total_amount":float(db.scalar(select(func.sum(Payment.amount))) or 0),
                 "total_exceptions":sum(counts.values()),"ai_enabled":bool(os.getenv("AI_INTEGRATIONS_OPENAI_BASE_URL")),
+                "batch_cooldown_remaining_seconds":demo_limits.batch_cooldown_remaining_seconds(demo_limits.visitor_ip(request)),
                 "analyst":ANALYST,"scenarios":[
                     {"payment_id":"PAY-10482","title":"Insufficient available funds","description":"$2,500 debit · $1,800 available · $2,500 hold. Notify, never auto-retry."},
                     {"payment_id":"PAY-10491","title":"Risk restriction","description":"$8,200 credit · account restriction. Remediation blocked; risk escalation."},
                     {"payment_id":"PAY-10503","title":"Safe processor retry","description":"Verified timeout · not settled · unique reference. Approve, then simulate retry."}]}
 
 @api.post("/demo/reset", response_model=DemoResetResult)
-async def reset_demo(body: DemoResetInput):
+async def reset_demo(body: DemoResetInput, request: Request):
+    visitor=demo_limits.visitor_ip(request)
+    try:
+        demo_limits.ensure_reset_available(visitor)
+    except demo_limits.DemoLimitReached as exc:
+        raise rate_limit_error(exc)
     # Bump the generation before cancelling work so even an uncooperative LLM
     # response cannot persist after this point.
     try:
@@ -102,6 +115,7 @@ async def reset_demo(body: DemoResetInput):
                 db.flush()
                 result=DemoResetResult(reset=True,payments_reset=len(payments),cases_removed=len(investigations),
                     message="Synthetic demo data restored. All payments are OPEN; investigation history was cleared.")
+        demo_limits.record_reset(visitor)
         return result
     finally:
         runtime.finish_reset()
@@ -179,23 +193,39 @@ def start_case(db, payment_id):
     return inv,True
 
 @api.post("/investigations")
-async def start(body: InvestigationInput):
-    with guarded_write() as db:
-        inv,created=start_case(db,body.payment_id)
-        result=investigation_view(db,inv)
+async def start(body: InvestigationInput, request: Request):
+    visitor=demo_limits.visitor_ip(request)
+    try:
+        with guarded_write() as db:
+            inv,created=start_case(db,body.payment_id)
+            if created:
+                demo_limits.consume_investigation(visitor)
+            result=investigation_view(db,inv)
+    except demo_limits.DemoLimitReached as exc:
+        raise rate_limit_error(exc)
     if created:
         runtime.schedule_investigation(app,inv.id)
     return result
 
 @api.post("/investigations/batch")
-async def start_all():
-    with guarded_write() as db:
-        ids=list(db.scalars(select(Payment.id).where(Payment.status=="OPEN").order_by(Payment.id)))
-        started=[]
-        for pid in ids:
-            inv,created=start_case(db,pid)
-            if created:
-                started.append(inv.id)
+async def start_all(request: Request):
+    visitor=demo_limits.visitor_ip(request)
+    try:
+        demo_limits.ensure_batch_available(visitor)
+    except demo_limits.DemoLimitReached as exc:
+        raise rate_limit_error(exc)
+    try:
+        with guarded_write() as db:
+            ids=list(db.scalars(select(Payment.id).where(Payment.status=="OPEN").order_by(Payment.id)))
+            started=[]
+            for pid in ids:
+                inv,created=start_case(db,pid)
+                if created:
+                    started.append(inv.id)
+            if started:
+                demo_limits.consume_batch(visitor,len(started))
+    except demo_limits.DemoLimitReached as exc:
+        raise rate_limit_error(exc)
     if started:
         runtime.schedule_batch(app,started)
     return {"started":len(started)}

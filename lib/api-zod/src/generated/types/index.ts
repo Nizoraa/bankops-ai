@@ -9,6 +9,7 @@
 export * from './actionStep';
 export * from './agentOutput';
 export * from './agentRun';
+export * from './apiError';
 export * from './approvalInput';
 export * from './auditAgentOutput';
 export * from './auditAgentOutputExecutionStatus';

@@ -10,7 +10,7 @@ from sqlalchemy.orm import sessionmaker
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "artifacts" / "api-server"))
 
-from bankops import app as app_module
+from bankops import app as app_module, demo_limits
 from bankops import models, runtime, service, seed as seed_module
 from bankops.agents import investigation, root_cause, resolution, audit
 from bankops.schemas import AuditOutput, ResolutionOutput, RootCauseOutput
@@ -19,6 +19,7 @@ from bankops.schemas import AuditOutput, ResolutionOutput, RootCauseOutput
 @pytest.fixture
 def demo(monkeypatch):
     """Isolate every API test in its own temporary PostgreSQL schema."""
+    demo_limits.reset_for_tests()
     schema = f"bankops_test_{uuid.uuid4().hex}"
     admin_engine = create_engine(models.engine.url)
     with admin_engine.begin() as connection:
@@ -152,6 +153,7 @@ def demo(monkeypatch):
         with TestClient(app_module.app) as client:
             yield client, TestSession
     finally:
+        demo_limits.reset_for_tests()
         test_engine.dispose()
         with admin_engine.begin() as connection:
             connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))

@@ -22,7 +22,7 @@ export function Shell({ children }: { children: ReactNode }) {
     <div className="min-h-[100dvh] bg-background guilloche">
       <div data-testid="banner-demo" className="sticky top-0 z-50 flex items-center justify-center gap-2 bg-accent px-4 py-1.5 text-center text-xs font-semibold text-accent-foreground">
         <FlaskConical className="h-3.5 w-3.5" />
-        Demo environment, synthetic data
+        Demo environment, synthetic data <span className="font-medium opacity-90">· Shared public demo: usage limits apply.</span>
       </div>
       <header className="border-b border-sidebar-border bg-sidebar text-sidebar-foreground">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3 md:px-6">

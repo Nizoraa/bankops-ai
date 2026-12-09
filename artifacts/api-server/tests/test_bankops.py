@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import select
 
 from bankops.models import AuditEvent, Payment, Investigation, AgentRun, Finding, Resolution, Approval
+from bankops import demo_limits
 from bankops.policy import evaluate, permitted_action
 from bankops.schemas import (
     AuditOutput,
@@ -863,6 +864,155 @@ def test_reset_demo_clears_case_history_and_restores_original_payments(demo):
     assert by_id["PAY-10503"]["amount"] == 3750
     assert by_id["PAY-10503"]["return_code"] == "TIMEOUT"
     assert_demo_tables_empty(Session)
+
+
+def test_visitor_hourly_investigation_limit_blocks_the_11th_new_case(demo):
+    client, Session = demo
+    visitor = "203.0.113.10"
+    for payment_id, *_ in PAYMENT_ROWS[:10]:
+        response = client.post(
+            "/api/v1/investigations",
+            json={"payment_id": payment_id},
+            headers={"X-Forwarded-For": visitor},
+        )
+        assert response.status_code == 200, response.text
+
+    refused_payment = PAYMENT_ROWS[10][0]
+    response = client.post(
+        "/api/v1/investigations",
+        json={"payment_id": refused_payment},
+        headers={"X-Forwarded-For": visitor},
+    )
+    assert response.status_code == 429
+    assert "10 investigations per hour" in response.json()["detail"]
+    assert int(response.headers["Retry-After"]) > 0
+    with Session() as db:
+        assert db.scalar(select(Investigation).where(
+            Investigation.payment_id == refused_payment
+        )) is None
+
+
+def test_batch_limits_apply_per_visitor_and_globally_across_demo_reset(demo):
+    client, _ = demo
+    visitor_a = "198.51.100.10"
+    visitor_b = "198.51.100.20"
+    first = client.post(
+        "/api/v1/investigations/batch",
+        headers={"X-Forwarded-For": f"{visitor_a}, 198.51.100.99"},
+    )
+    assert first.status_code == 200, first.text
+    assert first.json()["started"] == len(PAYMENT_ROWS)
+
+    # Reset clears case data, not the public usage cooldowns.
+    reset = client.post(
+        "/api/v1/demo/reset",
+        json={"confirm": True},
+        headers={"X-Forwarded-For": visitor_a},
+    )
+    assert reset.status_code == 200, reset.text
+
+    same_visitor = client.post(
+        "/api/v1/investigations/batch",
+        headers={"X-Forwarded-For": visitor_a},
+    )
+    assert same_visitor.status_code == 429
+    assert "once every 30 minutes" in same_visitor.json()["detail"]
+    assert int(same_visitor.headers["Retry-After"]) > 0
+
+    other_visitor = client.post(
+        "/api/v1/investigations/batch",
+        headers={"X-Forwarded-For": visitor_b},
+    )
+    assert other_visitor.status_code == 429
+    assert "shared 10-minute cooldown" in other_visitor.json()["detail"]
+    assert int(other_visitor.headers["Retry-After"]) > 0
+    dashboard = client.get(
+        "/api/v1/dashboard", headers={"X-Forwarded-For": visitor_b}
+    ).json()
+    assert dashboard["batch_cooldown_remaining_seconds"] > 0
+
+
+def test_reset_cooldown_returns_retry_after(demo):
+    client, _ = demo
+    visitor = "203.0.113.20"
+    first = client.post(
+        "/api/v1/demo/reset",
+        json={"confirm": True},
+        headers={"X-Forwarded-For": visitor},
+    )
+    assert first.status_code == 200, first.text
+
+    second = client.post(
+        "/api/v1/demo/reset",
+        json={"confirm": True},
+        headers={"X-Forwarded-For": visitor},
+    )
+    assert second.status_code == 429
+    assert "once every 2 minutes" in second.json()["detail"]
+    assert int(second.headers["Retry-After"]) > 0
+
+
+def test_global_daily_investigation_cap_counts_across_visitors(demo, monkeypatch):
+    client, Session = demo
+    monkeypatch.setattr(demo_limits, "GLOBAL_DAILY_INVESTIGATION_LIMIT", 1)
+    first = client.post(
+        "/api/v1/investigations",
+        json={"payment_id": "PAY-10482"},
+        headers={"X-Forwarded-For": "203.0.113.30"},
+    )
+    assert first.status_code == 200, first.text
+
+    refused_payment = "PAY-10489"
+    second = client.post(
+        "/api/v1/investigations",
+        json={"payment_id": refused_payment},
+        headers={"X-Forwarded-For": "203.0.113.31"},
+    )
+    assert second.status_code == 429
+    assert "1 investigation has been started today" in second.json()["detail"]
+    assert int(second.headers["Retry-After"]) > 0
+    with Session() as db:
+        assert db.scalar(select(Investigation).where(
+            Investigation.payment_id == refused_payment
+        )) is None
+
+
+def test_limit_refusal_creates_no_investigation_or_audit_rows(demo, monkeypatch):
+    client, Session = demo
+    monkeypatch.setattr(demo_limits, "GLOBAL_DAILY_INVESTIGATION_LIMIT", 0)
+    response = client.post(
+        "/api/v1/investigations",
+        json={"payment_id": "PAY-10482"},
+        headers={"X-Forwarded-For": "203.0.113.40"},
+    )
+    assert response.status_code == 429
+    assert response.json()["detail"]
+    assert int(response.headers["Retry-After"]) > 0
+    assert_demo_tables_empty(Session)
+
+
+def test_forwarded_client_ips_have_separate_single_case_limits(demo, monkeypatch):
+    client, _ = demo
+    monkeypatch.setattr(demo_limits, "VISITOR_INVESTIGATIONS_PER_HOUR", 1)
+    visitor_a = "192.0.2.10"
+    visitor_b = "192.0.2.20"
+
+    first_a = client.post(
+        "/api/v1/investigations", json={"payment_id": "PAY-10482"},
+        headers={"X-Forwarded-For": f"{visitor_a}, 192.0.2.99"},
+    )
+    first_b = client.post(
+        "/api/v1/investigations", json={"payment_id": "PAY-10491"},
+        headers={"X-Forwarded-For": visitor_b},
+    )
+    assert first_a.status_code == first_b.status_code == 200
+
+    second_a = client.post(
+        "/api/v1/investigations", json={"payment_id": "PAY-10483"},
+        headers={"X-Forwarded-For": visitor_a},
+    )
+    assert second_a.status_code == 429
+    assert "1 investigation per hour" in second_a.json()["detail"]
 
 
 def test_reset_cancels_single_slow_investigation_without_late_writes(demo, monkeypatch):

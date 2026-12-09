@@ -26,6 +26,7 @@ import type {
 
 import type {
   AgentRun,
+  ApiError,
   ApprovalInput,
   AuditEvent,
   BatchResult,
@@ -299,7 +300,7 @@ return customFetch<DemoResetResult>(getResetDemoUrl(),
 
 export const getResetDemoMutationKey = () => ['resetDemo'] as const;
 
-export const getResetDemoMutationOptions = <TError = ErrorType<unknown>,
+export const getResetDemoMutationOptions = <TError = ErrorType<ApiError>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof resetDemo>>, TError,ResetDemoMutationVariables, TContext>, request?: SecondParameter<typeof customFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof resetDemo>>, TError,ResetDemoMutationVariables, TContext> => {
 
@@ -328,13 +329,13 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ResetDemoMutationResult = NonNullable<Awaited<ReturnType<typeof resetDemo>>>
     export type ResetDemoMutationBody = BodyType<DemoResetInput>
-    export type ResetDemoMutationError = ErrorType<unknown>
+    export type ResetDemoMutationError = ErrorType<ApiError>
     export type ResetDemoMutationVariables = {data: BodyType<DemoResetInput>}
 
     /**
  * @summary Reset the synthetic demo
  */
-export const useResetDemo = <TError = ErrorType<unknown>,
+export const useResetDemo = <TError = ErrorType<ApiError>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof resetDemo>>, TError,ResetDemoMutationVariables, TContext>, request?: SecondParameter<typeof customFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof resetDemo>>,
@@ -574,7 +575,7 @@ return customFetch<Investigation>(getStartInvestigationUrl(),
 
 export const getStartInvestigationMutationKey = () => ['startInvestigation'] as const;
 
-export const getStartInvestigationMutationOptions = <TError = ErrorType<unknown>,
+export const getStartInvestigationMutationOptions = <TError = ErrorType<ApiError>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startInvestigation>>, TError,StartInvestigationMutationVariables, TContext>, request?: SecondParameter<typeof customFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof startInvestigation>>, TError,StartInvestigationMutationVariables, TContext> => {
 
@@ -603,10 +604,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type StartInvestigationMutationResult = NonNullable<Awaited<ReturnType<typeof startInvestigation>>>
     export type StartInvestigationMutationBody = BodyType<InvestigationInput>
-    export type StartInvestigationMutationError = ErrorType<unknown>
+    export type StartInvestigationMutationError = ErrorType<ApiError>
     export type StartInvestigationMutationVariables = {data: BodyType<InvestigationInput>}
 
-    export const useStartInvestigation = <TError = ErrorType<unknown>,
+    export const useStartInvestigation = <TError = ErrorType<ApiError>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof startInvestigation>>, TError,StartInvestigationMutationVariables, TContext>, request?: SecondParameter<typeof customFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof startInvestigation>>,
@@ -642,7 +643,7 @@ export const investigateAll = async ( options?: Parameters<typeof customFetch>[1
 
 export const getInvestigateAllMutationKey = () => ['investigateAll'] as const;
 
-export const getInvestigateAllMutationOptions = <TError = ErrorType<unknown>,
+export const getInvestigateAllMutationOptions = <TError = ErrorType<ApiError>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof investigateAll>>, TError,void, TContext>, request?: SecondParameter<typeof customFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof investigateAll>>, TError,void, TContext> => {
 
@@ -671,10 +672,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type InvestigateAllMutationResult = NonNullable<Awaited<ReturnType<typeof investigateAll>>>
 
-    export type InvestigateAllMutationError = ErrorType<unknown>
+    export type InvestigateAllMutationError = ErrorType<ApiError>
 
 
-    export const useInvestigateAll = <TError = ErrorType<unknown>,
+    export const useInvestigateAll = <TError = ErrorType<ApiError>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof investigateAll>>, TError,void, TContext>, request?: SecondParameter<typeof customFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof investigateAll>>,

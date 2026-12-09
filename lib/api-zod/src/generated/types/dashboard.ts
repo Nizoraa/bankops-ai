@@ -15,4 +15,6 @@ export interface Dashboard {
   ai_enabled: boolean;
   analyst: string;
   scenarios: Scenario[];
+  /** @minimum 0 */
+  batch_cooldown_remaining_seconds: number;
 }

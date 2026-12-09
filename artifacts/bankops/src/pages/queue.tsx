@@ -68,6 +68,10 @@ export default function Queue() {
   const statuses = useMemo(() => Array.from(new Set(list.map((p) => p.status))), [list]);
   const achTypes = useMemo(() => Array.from(new Set(list.map((p) => p.ach_type))), [list]);
   const openCount = list.filter((p) => isOpenish(p.status) && !p.investigation_id).length;
+  const batchCooldownSeconds = dash.data?.batch_cooldown_remaining_seconds ?? 0;
+  const batchCooldownNote = batchCooldownSeconds > 0
+    ? `Available again in ${Math.max(1, Math.ceil(batchCooldownSeconds / 60))} min`
+    : null;
 
   const rows = list.filter((p) => {
     if (status !== "all" && p.status !== status) return false;
@@ -95,13 +99,20 @@ export default function Queue() {
             {reset.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />}
             Reset demo
           </Button>
-          <Button data-testid="button-investigate-all" disabled={all.isPending || openCount === 0} onClick={() => all.mutate(undefined, {
-            onSuccess: (r) => { invalidate(); toast({ title: `${r.started} investigations started`, description: "Agents will pause at approval for each case." }); },
-            onError: (e) => toast({ variant: "destructive", title: "Batch failed", description: errMsg(e) }),
-          })}>
-            {all.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Zap className="h-4 w-4" />}
-            Investigate all open{openCount ? ` (${openCount})` : ""}
-          </Button>
+          <div className="flex flex-col items-end gap-1">
+            <Button data-testid="button-investigate-all" disabled={all.isPending || openCount === 0 || batchCooldownSeconds > 0} onClick={() => all.mutate(undefined, {
+              onSuccess: (r) => { invalidate(); toast({ title: `${r.started} investigations started`, description: "Agents will pause at approval for each case." }); },
+              onError: (e) => toast({ variant: "destructive", title: "Batch failed", description: errMsg(e) }),
+            })}>
+              {all.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Zap className="h-4 w-4" />}
+              Investigate all open{openCount ? ` (${openCount})` : ""}
+            </Button>
+            {batchCooldownNote && (
+              <span className="text-[10px] text-muted-foreground" data-testid="text-batch-cooldown">
+                {batchCooldownNote}
+              </span>
+            )}
+          </div>
         </div>
       </div>
 
