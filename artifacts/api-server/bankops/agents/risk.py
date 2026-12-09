@@ -13,9 +13,10 @@ async def run(state, tools) -> RiskOutput:
     allowed_action = permitted_action(state["payment_data"], check)
     passed = sum(item.passed for item in check.checks)
     failed = len(check.checks) - passed
+    rule = check.handling_rule
     headline = (
-        f"Policy review recorded: {passed} passed, {failed} failed; "
-        f"retry {'eligible after approval' if check.retry_allowed else 'not eligible'}."
+        f"Policy checks: {passed} passed, {failed} failed. "
+        f"Handling rule {rule.code} routes to {rule.action}."
     )
     return RiskOutput(
         kind="risk_policy",

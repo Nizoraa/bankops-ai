@@ -268,6 +268,16 @@ components:
       properties:
         code: {type: string}
         message: {type: string}
+    PolicyHandlingRule:
+      type: object
+      required: [code, rule_text, action]
+      additionalProperties: false
+      properties:
+        code: {type: string}
+        rule_text: {type: string}
+        action:
+          type: string
+          enum: [CUSTOMER_NOTIFICATION, REQUEST_ACCOUNT_CORRECTION, RETRY_PAYMENT, MARK_NON_RETRYABLE, ESCALATE, REQUEST_MORE_INVESTIGATION]
     PolicyCheckItem:
       type: object
       required: [code, passed, reason_code]
@@ -278,7 +288,7 @@ components:
         reason_code: {type: [string, 'null']}
     PolicyCheck:
       type: object
-      required: [allowed, retry_allowed, checks, reasons, rules_checked]
+      required: [allowed, retry_allowed, checks, reasons, rules_checked, handling_rule, informational_notes]
       additionalProperties: false
       properties:
         allowed: {type: boolean}
@@ -286,6 +296,11 @@ components:
         checks: {type: array, items: {$ref: '#/components/schemas/PolicyCheckItem'}}
         reasons: {type: array, items: {$ref: '#/components/schemas/PolicyReason'}}
         rules_checked: {type: array, items: {type: string}}
+        handling_rule:
+          anyOf:
+            - {$ref: '#/components/schemas/PolicyHandlingRule'}
+            - {type: 'null'}
+        informational_notes: {type: array, items: {type: string}}
     InvestigationAgentOutput:
       type: object
       required: [kind, schema_version, headline, payment_data, payment_status, account_data, transaction_history, risk_signals, evidence]

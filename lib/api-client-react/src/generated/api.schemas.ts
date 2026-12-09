@@ -118,6 +118,24 @@ export interface PolicyReason {
   message: string;
 }
 
+export type PolicyHandlingRuleAction = typeof PolicyHandlingRuleAction[keyof typeof PolicyHandlingRuleAction];
+
+
+export const PolicyHandlingRuleAction = {
+  CUSTOMER_NOTIFICATION: 'CUSTOMER_NOTIFICATION',
+  REQUEST_ACCOUNT_CORRECTION: 'REQUEST_ACCOUNT_CORRECTION',
+  RETRY_PAYMENT: 'RETRY_PAYMENT',
+  MARK_NON_RETRYABLE: 'MARK_NON_RETRYABLE',
+  ESCALATE: 'ESCALATE',
+  REQUEST_MORE_INVESTIGATION: 'REQUEST_MORE_INVESTIGATION',
+} as const;
+
+export interface PolicyHandlingRule {
+  code: string;
+  rule_text: string;
+  action: PolicyHandlingRuleAction;
+}
+
 export interface PolicyCheckItem {
   code: string;
   passed: boolean;
@@ -131,6 +149,8 @@ export interface PolicyCheck {
   checks: PolicyCheckItem[];
   reasons: PolicyReason[];
   rules_checked: string[];
+  handling_rule: PolicyHandlingRule | null;
+  informational_notes: string[];
 }
 
 export type InvestigationAgentOutputKind = typeof InvestigationAgentOutputKind[keyof typeof InvestigationAgentOutputKind];

@@ -92,6 +92,8 @@ def test_agent_output_arrays_default_to_empty_lists():
     assert policy.model_dump()["checks"] == []
     assert policy.model_dump()["reasons"] == []
     assert policy.model_dump()["rules_checked"] == []
+    assert policy.model_dump()["handling_rule"] is None
+    assert policy.model_dump()["informational_notes"] == []
 
 
 def test_legacy_investigation_response_is_normalized_and_marked(demo):
@@ -185,6 +187,19 @@ def test_run_serializer_accepts_older_or_missing_version_and_does_not_mark_case_
     ).model_dump()
     resolution_output.pop("kind")
     resolution_output.pop("schema_version")
+    risk_output = RiskOutput(
+        kind="risk_policy",
+        schema_version=1,
+        headline="Legacy policy record.",
+        policy_check={
+            "allowed": True,
+            "retry_allowed": False,
+            "checks": [],
+            "reasons": [],
+            "rules_checked": [],
+        },
+        permitted_action="CUSTOMER_NOTIFICATION",
+    ).model_dump()
 
     with Session.begin() as db:
         payment = db.get(Payment, "PAY-10492")
@@ -232,6 +247,16 @@ def test_run_serializer_accepts_older_or_missing_version_and_does_not_mark_case_
                 summary="This run falls back individually.",
                 started_at="2026-01-01T00:00:02+00:00",
             ),
+            AgentRun(
+                id="RUN-COMPAT-OLD-POLICY",
+                investigation_id=investigation_id,
+                agent_name="Risk & Policy Agent",
+                status="COMPLETED",
+                input={},
+                output=risk_output,
+                summary="Legacy policy shape receives default handling fields.",
+                started_at="2026-01-01T00:00:03+00:00",
+            ),
         ])
 
     case_response = client.get(f"/api/v1/investigations/{investigation_id}")
@@ -250,6 +275,9 @@ def test_run_serializer_accepts_older_or_missing_version_and_does_not_mark_case_
     assert by_id["RUN-COMPAT-MISSING"]["output"]["kind"] == "resolution_action_plan"
     assert by_id["RUN-COMPAT-INVALID"]["legacy_output"] is True
     assert "output" not in by_id["RUN-COMPAT-INVALID"]
+    old_policy = by_id["RUN-COMPAT-OLD-POLICY"]["output"]["policy_check"]
+    assert old_policy["handling_rule"] is None
+    assert old_policy["informational_notes"] == []
 
 
 def test_pay_10492_keeps_all_agent_outputs_structured_and_serializers_match(demo):
@@ -337,6 +365,49 @@ def test_deterministic_policy_for_each_return_code(code, action, retry):
     } <= reasons
 
 
+@pytest.mark.parametrize(
+    ("return_code", "rule_action"),
+    [
+        ("R02", "MARK_NON_RETRYABLE"),
+        ("R03", "REQUEST_ACCOUNT_CORRECTION"),
+        ("R04", "REQUEST_ACCOUNT_CORRECTION"),
+        ("DUPLICATE", "MARK_NON_RETRYABLE"),
+    ],
+)
+def test_return_code_handling_rules_are_not_failed_checks(return_code, rule_action):
+    check = evaluate(
+        {"return_code": return_code, "amount": 500, "ach_type": "ACH_DEBIT"},
+        {"status": "ACTIVE", "available_balance": 1000},
+        [],
+        {"settlement_status": "NOT_SETTLED", "verified": True,
+         "duplicate_reference": False, "retry_count": 0},
+    )
+
+    assert all(item.passed for item in check.checks)
+    assert check.reasons == []
+    assert check.handling_rule.code == return_code
+    assert check.handling_rule.action == rule_action
+    assert check.handling_rule.rule_text
+
+
+def test_r01_is_handling_guidance_not_a_failed_check():
+    check = evaluate(
+        {"return_code": "R01", "amount": 2500, "ach_type": "ACH_DEBIT"},
+        {"status": "ACTIVE", "available_balance": 1800},
+        [],
+        {"settlement_status": "NOT_SETTLED", "verified": True,
+         "duplicate_reference": False, "retry_count": 0},
+    )
+
+    assert sum(not item.passed for item in check.checks) == 0
+    assert check.reasons == []
+    assert check.handling_rule.code == "R01"
+    assert check.handling_rule.action == "CUSTOMER_NOTIFICATION"
+    assert "notify the customer" in check.handling_rule.rule_text.lower()
+    assert "do not automatically retry" in check.handling_rule.rule_text.lower()
+    assert "current available balance ($1,800.00)" in check.informational_notes[0].lower()
+
+
 @pytest.mark.parametrize("signal_type", ["RESTRICTION", "FRAUD", "COMPLIANCE"])
 def test_blocking_risk_signal_cannot_be_overridden(signal_type):
     payment = {"return_code": "TIMEOUT", "amount": 500, "ach_type": "ACH_CREDIT"}
@@ -420,12 +491,49 @@ def test_pay_10482_insufficient_funds_awaits_approval_and_never_retries(demo):
     assert result["status"] == "AWAITING_APPROVAL"
     assert result["root_cause"]["classification"] == "INSUFFICIENT_FUNDS"
     assert result["resolution"]["action"] == "CUSTOMER_NOTIFICATION"
-    assert risk_policy_result(result)["retry_allowed"] is False
+    policy_check = risk_policy_result(result)
+    assert policy_check["retry_allowed"] is False
+    assert sum(not item["passed"] for item in policy_check["checks"]) == 0
+    assert policy_check["handling_rule"]["code"] == "R01"
+    assert policy_check["handling_rule"]["action"] == "CUSTOMER_NOTIFICATION"
+    assert "notify the customer" in policy_check["handling_rule"]["rule_text"].lower()
+    assert not policy_check["reasons"]
     assert result["approval_status"] == "PENDING"
     assert client.post(
         f"/api/v1/resolutions/{result['resolution']['id']}/execute",
         json={"idempotency_key": "must-not-run-before-approval"},
     ).status_code == 403
+
+
+def test_pay_10489_r01_note_does_not_use_current_balance_as_presentment_evidence(demo):
+    client, _ = demo
+    response = client.post("/api/v1/investigations", json={"payment_id": "PAY-10489"})
+    assert response.status_code == 200, response.text
+    result = wait_for_case(client, response.json()["id"])
+
+    risk_output = next(
+        run["output"] for run in result["agent_runs"]
+        if run["agent_name"] == "Risk & Policy Agent"
+    )
+    policy_check = risk_output["policy_check"]
+    assert sum(not item["passed"] for item in policy_check["checks"]) == 0
+    assert policy_check["handling_rule"]["code"] == "R01"
+    assert policy_check["informational_notes"] == [
+        "Current available balance ($39,600.00) now covers the amount. "
+        "It does not show the balance when the debit was presented, so it doesn't contradict the R01 return."
+    ]
+
+    root_cause = result["root_cause"]
+    assert "insufficient funds at presentment" in root_cause["diagnosis"].lower()
+    assert "does not establish the balance then" in root_cause["diagnosis"].lower()
+    assert any("balance when the debit was presented" in question.lower()
+               for question in root_cause["open_questions"])
+    combined_output = json.dumps([
+        run.get("output", {}) for run in result["agent_runs"]
+    ]).lower()
+    assert "available balance is $39,600.00 for a $960.00 debit" not in combined_output
+    assert "funds were sufficient at presentment" not in combined_output
+    assert "the r01 return was an error" not in combined_output
 
 
 def test_pay_10491_escalates_and_refuses_approval(demo):
@@ -436,11 +544,31 @@ def test_pay_10491_escalates_and_refuses_approval(demo):
     assert result["status"] == "ESCALATED"
     assert result["resolution"]["action"] == "ESCALATE"
     assert risk_policy_result(result)["allowed"] is False
+    assert any(
+        reason["code"] == "RISK_RESTRICTION_SIGNAL"
+        for reason in risk_policy_result(result)["reasons"]
+    )
     assert result["approval_status"] == "NOT_PERMITTED"
     assert client.post(
         f"/api/v1/resolutions/{result['resolution']['id']}/approve",
         json={"approved": True, "comment": "Attempt to override"},
     ).status_code == 409
+
+
+def test_pay_10486_r08_shows_specific_escalation_reason(demo):
+    client, _ = demo
+    response = client.post("/api/v1/investigations", json={"payment_id": "PAY-10486"})
+    assert response.status_code == 200, response.text
+    result = wait_for_case(client, response.json()["id"])
+    assert result["status"] == "ESCALATED"
+    assert result["resolution"]["action"] == "ESCALATE"
+
+    risk = risk_policy_result(result)
+    assert risk["handling_rule"]["code"] == "R08"
+    assert risk["handling_rule"]["action"] == "ESCALATE"
+    reason = next(reason for reason in risk["reasons"] if reason["code"] == "R08_PAYMENT_STOPPED")
+    assert "payment was stopped" in reason["message"].lower()
+    assert "do not retry" in reason["message"].lower()
 
 
 def test_pay_10503_approve_simulate_resolve_and_enforce_idempotency(demo):

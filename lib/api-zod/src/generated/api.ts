@@ -203,7 +203,13 @@ export const StartInvestigationResponse = zod.object({
   "code": zod.string(),
   "message": zod.string()
 })),
-  "rules_checked": zod.array(zod.string())
+  "rules_checked": zod.array(zod.string()),
+  "handling_rule": zod.union([zod.object({
+  "code": zod.string(),
+  "rule_text": zod.string(),
+  "action": zod.enum(['CUSTOMER_NOTIFICATION', 'REQUEST_ACCOUNT_CORRECTION', 'RETRY_PAYMENT', 'MARK_NON_RETRYABLE', 'ESCALATE', 'REQUEST_MORE_INVESTIGATION'])
+}),zod.null()]),
+  "informational_notes": zod.array(zod.string())
 }),
   "permitted_action": zod.string()
 }),zod.object({
@@ -375,7 +381,13 @@ export const GetInvestigationResponse = zod.object({
   "code": zod.string(),
   "message": zod.string()
 })),
-  "rules_checked": zod.array(zod.string())
+  "rules_checked": zod.array(zod.string()),
+  "handling_rule": zod.union([zod.object({
+  "code": zod.string(),
+  "rule_text": zod.string(),
+  "action": zod.enum(['CUSTOMER_NOTIFICATION', 'REQUEST_ACCOUNT_CORRECTION', 'RETRY_PAYMENT', 'MARK_NON_RETRYABLE', 'ESCALATE', 'REQUEST_MORE_INVESTIGATION'])
+}),zod.null()]),
+  "informational_notes": zod.array(zod.string())
 }),
   "permitted_action": zod.string()
 }),zod.object({
@@ -489,7 +501,13 @@ export const GetTimelineResponseItem = zod.object({
   "code": zod.string(),
   "message": zod.string()
 })),
-  "rules_checked": zod.array(zod.string())
+  "rules_checked": zod.array(zod.string()),
+  "handling_rule": zod.union([zod.object({
+  "code": zod.string(),
+  "rule_text": zod.string(),
+  "action": zod.enum(['CUSTOMER_NOTIFICATION', 'REQUEST_ACCOUNT_CORRECTION', 'RETRY_PAYMENT', 'MARK_NON_RETRYABLE', 'ESCALATE', 'REQUEST_MORE_INVESTIGATION'])
+}),zod.null()]),
+  "informational_notes": zod.array(zod.string())
 }),
   "permitted_action": zod.string()
 }),zod.object({
@@ -672,7 +690,13 @@ export const ApproveResolutionResponse = zod.object({
   "code": zod.string(),
   "message": zod.string()
 })),
-  "rules_checked": zod.array(zod.string())
+  "rules_checked": zod.array(zod.string()),
+  "handling_rule": zod.union([zod.object({
+  "code": zod.string(),
+  "rule_text": zod.string(),
+  "action": zod.enum(['CUSTOMER_NOTIFICATION', 'REQUEST_ACCOUNT_CORRECTION', 'RETRY_PAYMENT', 'MARK_NON_RETRYABLE', 'ESCALATE', 'REQUEST_MORE_INVESTIGATION'])
+}),zod.null()]),
+  "informational_notes": zod.array(zod.string())
 }),
   "permitted_action": zod.string()
 }),zod.object({
@@ -847,7 +871,13 @@ export const ExecuteResolutionResponse = zod.object({
   "code": zod.string(),
   "message": zod.string()
 })),
-  "rules_checked": zod.array(zod.string())
+  "rules_checked": zod.array(zod.string()),
+  "handling_rule": zod.union([zod.object({
+  "code": zod.string(),
+  "rule_text": zod.string(),
+  "action": zod.enum(['CUSTOMER_NOTIFICATION', 'REQUEST_ACCOUNT_CORRECTION', 'RETRY_PAYMENT', 'MARK_NON_RETRYABLE', 'ESCALATE', 'REQUEST_MORE_INVESTIGATION'])
+}),zod.null()]),
+  "informational_notes": zod.array(zod.string())
 }),
   "permitted_action": zod.string()
 }),zod.object({

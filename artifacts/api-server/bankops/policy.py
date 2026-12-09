@@ -1,4 +1,4 @@
-from .schemas import PolicyCheck, PolicyCheckItem, PolicyReason
+from .schemas import PolicyCheck, PolicyCheckItem, PolicyHandlingRule, PolicyReason
 from .reference import RULES
 
 BLOCKING_SIGNAL_CODES = {
@@ -15,6 +15,7 @@ def _reason(code: str, message: str) -> PolicyReason:
 def evaluate(payment: dict, account: dict, signals: list, status: dict) -> PolicyCheck:
     reasons = []
     checks = []
+    informational_notes = []
 
     def add_check(code, passed, reason_code=None, message=None):
         checks.append(PolicyCheckItem(
@@ -132,41 +133,79 @@ def evaluate(payment: dict, account: dict, signals: list, status: dict) -> Polic
     )
 
     code = payment["return_code"]
+    rule_text = ""
+    rule_action = "REQUEST_MORE_INVESTIGATION"
     if code == "R01":
-        available = float(account.get("available_balance") or 0)
         amount = float(payment["amount"])
-        add_check(
-            "R01_CUSTOMER_NOTIFICATION_ONLY", False, "R01_INSUFFICIENT_FUNDS",
-            f"ACH return R01 indicates insufficient funds: available balance is ${available:,.2f} "
-            f"for a ${amount:,.2f} debit. Notify the customer; do not automatically retry.",
+        rule_text = (
+            "Funds were insufficient at presentment. Notify the customer; do not automatically retry."
         )
+        rule_action = "CUSTOMER_NOTIFICATION"
+        try:
+            available = float(account.get("available_balance"))
+        except (TypeError, ValueError):
+            available = None
+        if available is None:
+            informational_notes.append(
+                "Current available balance could not be confirmed; it does not establish the balance at presentment."
+            )
+        elif available >= amount:
+            informational_notes.append(
+                f"Current available balance (${available:,.2f}) now covers the amount. "
+                "It does not show the balance when the debit was presented, so it doesn't contradict the R01 return."
+            )
+        else:
+            informational_notes.append(
+                f"Current available balance (${available:,.2f}) remains below the ${amount:,.2f} amount. "
+                "R01 still reflects the balance at presentment."
+            )
     elif code == "R02":
-        add_check("R02_ACCOUNT_OPEN", False, "R02_ACCOUNT_CLOSED",
-                  "ACH return R02 means the account is closed. Request corrected account details; do not retry it.")
+        rule_text = "The account is closed. Request corrected account details; do not retry the closed account."
+        rule_action = "MARK_NON_RETRYABLE"
     elif code == "R03":
-        add_check("R03_ACCOUNT_LOCATED", False, "R03_ACCOUNT_NOT_LOCATED",
-                  "ACH return R03 means the receiving account could not be located. Confirm account details before resubmission.")
+        rule_text = "The receiving account could not be located. Request account information correction before resubmission."
+        rule_action = "REQUEST_ACCOUNT_CORRECTION"
     elif code == "R04":
-        add_check("R04_ACCOUNT_NUMBER_VALID", False, "R04_INVALID_ACCOUNT_NUMBER",
-                  "ACH return R04 means the account number is invalid. Verify corrected account details; do not retry as-is.")
+        rule_text = "The account number is invalid. Request corrected account details; do not retry unchanged details."
+        rule_action = "REQUEST_ACCOUNT_CORRECTION"
     elif code == "R08":
-        add_check("R08_PAYMENT_AUTHORIZED", False, "R08_PAYMENT_STOPPED",
-                  "ACH return R08 means the payment was stopped. Honor the stop instruction, confirm its scope with the customer or originator, and escalate authorization review; do not retry.")
+        rule_text = "The payment was stopped. Honor the instruction, confirm its scope, and escalate authorization review; do not retry."
+        rule_action = "ESCALATE"
+        reasons.append(_reason("R08_PAYMENT_STOPPED", rule_text))
     elif code == "R29":
-        add_check("R29_CORPORATE_AUTHORIZATION", False, "R29_CORPORATE_PAYMENT_UNAUTHORIZED",
-                  "ACH return R29 means the corporate customer advises this payment was not authorized. Verify authorization with the corporate customer and escalate for review; do not retry.")
+        rule_text = "The corporate customer advises this payment was not authorized. Verify authorization and escalate for review; do not retry."
+        rule_action = "ESCALATE"
+        reasons.append(_reason("R29_CORPORATE_PAYMENT_UNAUTHORIZED", rule_text))
     elif code == "DUPLICATE":
-        add_check("DUPLICATE_REFERENCE_CLEAR", False, "DUPLICATE_PAYMENT_REFERENCE",
-                  "The payment reference is duplicated. Reconcile the existing payment before considering any new attempt.")
-    elif code == "RESTRICTED" and not active_blocks:
-        add_check("ACCOUNT_RESTRICTION_CLEARED", False, "ACCOUNT_RESTRICTION",
-                  "The account is restricted. Route the case to the risk team; remediation cannot be approved until the restriction is cleared.")
-    elif code not in {"TIMEOUT", "R01", "R02", "R03", "R04", "R08", "R29", "DUPLICATE", "RESTRICTED"}:
-        add_check("RETURN_CODE_SUPPORTED", False, "RETURN_CODE_UNCLASSIFIED",
-                  f"Return code {code} has no approved handling rule. Confirm its meaning with the payment processor before taking action.")
+        rule_text = "The payment reference is duplicated. Reconcile the existing payment before any new attempt."
+        rule_action = "MARK_NON_RETRYABLE"
+    elif code == "RESTRICTED":
+        rule_text = "The account is restricted. Route the case to the risk team; remediation must wait for clearance."
+        rule_action = "ESCALATE"
+        if not blocked:
+            reasons.append(_reason(
+                "ACCOUNT_RESTRICTION",
+                "The payment was returned with an account restriction. Confirm the restriction and obtain risk-team clearance before remediation.",
+            ))
+    elif code == "TIMEOUT":
+        rule_action = "RETRY_PAYMENT" if retry else "REQUEST_MORE_INVESTIGATION"
+        rule_text = (
+            "Retry only after settlement, processor verification, reference uniqueness, retry count, "
+            "account status, and debit-balance checks all permit it."
+        )
+    else:
+        rule_text = f"Return code {code} has no approved handling rule. Confirm its meaning before taking action."
+
+    handling_rule = PolicyHandlingRule(
+        code=code,
+        rule_text=rule_text,
+        action=rule_action,
+    )
 
     return PolicyCheck(allowed=not blocked, retry_allowed=retry,
-                       checks=checks, reasons=reasons, rules_checked=list(RULES))
+                       checks=checks, reasons=reasons, rules_checked=list(RULES),
+                       handling_rule=handling_rule,
+                       informational_notes=informational_notes)
 
 
 def permitted_action(payment: dict, policy: PolicyCheck) -> str:

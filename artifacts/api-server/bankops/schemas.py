@@ -69,12 +69,19 @@ class PolicyCheckItem(Contract):
     passed: bool
     reason_code: str | None = None
 
+class PolicyHandlingRule(Contract):
+    code: str
+    rule_text: str
+    action: Action
+
 class PolicyCheck(Contract):
     allowed: bool
     retry_allowed: bool
     checks: list[PolicyCheckItem] = Field(default_factory=list)
     reasons: list[PolicyReason] = Field(default_factory=list)
     rules_checked: list[str] = Field(default_factory=list)
+    handling_rule: PolicyHandlingRule | None = None
+    informational_notes: list[str] = Field(default_factory=list)
 
 class RiskOutput(Contract):
     kind: Literal["risk_policy"]

@@ -148,6 +148,18 @@ function AgentOutputDetails({ output, showPolicyReasons }: {
         {output.kind === "risk_policy" && (
           <div className="space-y-1.5">
             <p className="font-medium">Deterministic policy checklist</p>
+            {output.policy_check?.handling_rule && (
+              <div className="rounded-sm border border-border/60 bg-background/50 px-2 py-1.5" data-testid="agent-handling-rule">
+                <p className="font-medium">Handling rule</p>
+                <p className="text-muted-foreground">{output.policy_check.handling_rule.code}: {output.policy_check.handling_rule.rule_text}</p>
+                <p className="text-muted-foreground">Action: {label(output.policy_check.handling_rule.action)}</p>
+              </div>
+            )}
+            {stringValues(output.policy_check?.informational_notes).map((note, index) => (
+              <p key={`${note}-${index}`} className="rounded-sm border border-border/60 px-2 py-1.5 text-muted-foreground" data-testid="agent-policy-note">
+                <span className="font-medium text-foreground">Informational note: </span>{note}
+              </p>
+            ))}
             <div className="text-muted-foreground">Signal source: <EvidenceRefs ids={output.signal_evidence_ids} /></div>
             {objectValues<{code?: string; passed?: boolean; reason_code?: string | null}>(output.policy_check?.checks).map((check, index) => (
               <div key={check.code ?? index} className="rounded-sm border border-border/60 px-2 py-1.5">
@@ -320,8 +332,10 @@ export default function CasePage() {
   const policyCheck = isRecord(riskOutput) && riskOutput.kind === "risk_policy" && isRecord(riskOutput.policy_check)
     ? riskOutput.policy_check
     : undefined;
+  const policyHandlingRule = isRecord(policyCheck?.handling_rule) ? policyCheck.handling_rule : undefined;
   const policyReasons = objectValues<PolicyReason>(policyCheck?.reasons);
   const policyChecks = objectValues<{passed?: boolean}>(policyCheck?.checks);
+  const policyNotes = stringValues(policyCheck?.informational_notes);
   const evidence = objectValues<{id?: string; label?: string; value?: string; source?: string; timestamp?: string}>(i?.evidence);
   const events = objectValues<{id?: string; event_type?: string; actor?: string; message?: string; created_at?: string}>(audit.data ?? i?.audit_events);
 
@@ -506,6 +520,17 @@ export default function CasePage() {
                     <p className="text-xs text-muted-foreground">
                       {policyChecks.filter((check) => check.passed).length} checks passed · {policyChecks.filter((check) => !check.passed).length} failed
                     </p>
+                    {policyHandlingRule && (
+                      <p className="mt-2 text-xs" data-testid="summary-handling-rule">
+                        <span className="font-semibold">Handling rule:</span> {String(policyHandlingRule.code ?? "")}: {String(policyHandlingRule.rule_text ?? "")}
+                        {typeof policyHandlingRule.action === "string" && <> <span className="text-muted-foreground">Action: {label(policyHandlingRule.action)}</span></>}
+                      </p>
+                    )}
+                    {policyNotes.map((note, index) => (
+                      <p key={`${note}-${index}`} className="mt-1 text-xs text-muted-foreground" data-testid="summary-policy-note">
+                        <span className="font-medium text-foreground">Informational note:</span> {note}
+                      </p>
+                    ))}
                   </div>
 
                   {awaiting && (

@@ -42,6 +42,8 @@ export * from './orchestratorAgentOutputKind';
 export * from './payment';
 export * from './policyCheck';
 export * from './policyCheckItem';
+export * from './policyHandlingRule';
+export * from './policyHandlingRuleAction';
 export * from './policyReason';
 export * from './resolution';
 export * from './resolutionAgentOutput';

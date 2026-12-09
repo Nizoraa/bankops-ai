@@ -1,5 +1,5 @@
 REFERENCE = {
-    "R01": ("Insufficient funds", "Notify the customer. Do not automatically retry; available funds must cover payment and policy must permit retry.", False),
+    "R01": ("Insufficient funds at presentment", "R01 reflects available funds when the debit was presented. Notify the customer; do not automatically retry.", False),
     "R02": ("Account closed", "Mark non-retryable. Request a replacement account.", False),
     "R03": ("No account / unable to locate", "Request account information correction before resubmission.", False),
     "R04": ("Invalid account number", "Request correction; do not retry unchanged account details.", False),
