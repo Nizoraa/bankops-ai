@@ -1,164 +1,215 @@
 # BankOps AI
 
-An AI-assisted ACH exception operations **portfolio project**. All customers, accounts, payments, flags, transactions and outcomes are synthetic. **There are no bank connectors, real payment rails, email senders or money-moving integrations.**
+**An agentic payment-operations platform that investigates failed ACH payments, explains why they failed, and recommends a policy-compliant fix. It acts only after a human analyst approves.**
 
-## Start here: a guided demo
+> ⚠️ **Portfolio demo, synthetic data only.** No real customers, bank connections, payment rails or money movement. Every "execution" is a recorded simulation.
 
-1. Open **BankOps AI** in Preview. Keep the amber “Demo environment, synthetic data” banner in view.
-2. Select the **Insufficient available funds** demo (`PAY-10482`), then **Start investigation** if it has not run already.
-3. Watch the agent timeline. The $2,500 ACH debit has a $4,300 ledger balance, but a $2,500 pending hold leaves only $1,800 available. Expect `INSUFFICIENT_FUNDS` and `CUSTOMER_NOTIFICATION`, **not a retry**.
-4. Read the evidence and policy reasons. Enter an analyst comment, then **Approve** or **Reject**. Approval does not execute anything.
-5. After approval, select **Execute (simulated)**. Notification is only recorded as a simulation; no email is sent. The case becomes `RESOLVED`, with approval and execution in the audit trail.
-6. Open **Risk restriction** (`PAY-10491`). This $8,200 ACH credit is blocked by a restriction. Expect `ESCALATED`; approval and execution cannot override the restriction.
-7. Open **Safe processor retry** (`PAY-10503`). The mock processor confirms a timeout, no settlement, a unique reference and no prior retries. Expect `RETRY_PAYMENT`. Approve it, then execute the simulation and inspect the audit trail.
+---
 
-Cases persist after reload. A previously investigated demo opens at its current state; it does not reset automatically. The initial demo may already contain investigated cases from implementation smoke checks. Other synthetic cases remain available to investigate. Failed investigations can be retried without discarding their audit history.
+## Contents
 
-## Architecture
+1. [The problem](#1-the-problem)
+2. [Who it's for](#2-who-its-for)
+3. [How it helps](#3-how-it-helps)
+4. [What it does: a case walkthrough](#4-what-it-does-a-case-walkthrough)
+5. [How it works](#5-how-it-works)
+6. [Key product decisions](#6-key-product-decisions)
+7. [How to read this codebase](#7-how-to-read-this-codebase)
+8. [What testing uncovered](#8-what-testing-uncovered)
+9. [Running it](#9-running-it)
+10. [Status, roadmap and limitations](#10-status-roadmap-and-limitations)
 
-```text
-React + TypeScript operations dashboard
-              │ HTTP /api/v1
-              ▼
-Python FastAPI modular monolith ── Pydantic boundary contracts
-  ├─ Mock banking API ──────────── SQLAlchemy ── PostgreSQL
-  ├─ Application-owned audit, approvals and execution services
-  ├─ Deterministic policy engine
-  └─ LangGraph StateGraph supervisor
-       Investigation → Payment Intelligence → Risk & Policy
-          → Root Cause → Resolution → Audit → human approval pause
-              │
-              └─ Read-only BankingTools → mock API (ASGI transport)
+---
+
+## 1. The problem
+
+Banks process huge volumes of ACH payments, and a share of them fail or are returned. Each failure becomes an **exception** that someone in payment operations has to investigate by hand. That means pulling the payment record, decoding the return code, checking the customer's balances and holds, looking for fraud or compliance flags, deciding whether a retry is safe, carrying out the fix in another system, and documenting it all for audit.
+
+The hard part isn't any single step. It's **coordinating evidence and actions across disconnected systems**, so the work stays slow, manual, inconsistent and error-prone. The riskiest mistakes, like retrying a payment that may already have settled, happen when that context is missing.
+
+## 2. Who it's for
+
+| Role | Who | What they need |
+|---|---|---|
+| **Primary user** | Payment Operations Analyst | Understand why a payment failed and what to do next, without digging through five systems |
+| **Secondary user** | Operations Manager | A prioritised queue, consistent decisions and visibility into what needs a human |
+| **Economic buyer** | Head of Payment Operations | Lower cost per exception and faster resolution, without added risk |
+| **Control stakeholders** | Risk, Compliance, Internal Audit | Proof that every decision followed policy and that no AI acted without authorisation |
+
+**Job to be done:** *"When a payment fails, help me understand why, what should happen next, and resolve it, without manually investigating multiple systems."*
+
+## 3. How it helps
+
+| For the analyst | For the operation | For risk and audit |
+|---|---|---|
+| The investigation is already done when the case is opened: evidence collected, return code interpreted, root cause diagnosed | One consistent, policy-driven path for each type of exception, instead of analyst-by-analyst judgment calls | Plain-code policy, not the AI, decides what is allowed. Fraud and compliance blocks can't be overridden |
+| A numbered action plan with owners, plus what happens if the analyst approves or rejects | Cases the AI can't resolve safely are escalated with a specific reason and next step | Every agent run, policy decision, approval and execution is written to an append-only audit trail |
+| Clear "why this was escalated" explanations | Investigations run concurrently; analysts spend their time on decisions, not data gathering | Approval and execution are separate deliberate steps, and execution can't run twice |
+
+**Illustrative business case (hypothetical, not a measured result):** suppose a bank handles 100,000 exceptions a year at 15 minutes of manual investigation each, with a $45/hour fully loaded cost. If 60% of those cases are suitable for AI-assisted investigation and the AI halves the manual effort on them, that is about **$337,500 a year in analyst time**, before software and operating costs. A real figure needs the evaluation benchmark on the [roadmap](#10-status-roadmap-and-limitations).
+
+## 4. What it does: a case walkthrough
+
+**Case PAY-10482: a $2,500 ACH debit returned with code R01 (insufficient funds)**
+
+1. **Queue.** The analyst sees the exception with its amount, return code, masked account and status.
+2. **Investigate.** Six specialist agents run in sequence, and their progress shows live:
+   - **Investigation** collects the facts: ledger balance $4,300, a **$2,500 pending hold**, so **$1,800 available**.
+   - **Payment Intelligence** looks up R01: insufficient funds.
+   - **Risk & Policy** runs the policy checklist: 4 passed, 0 failed. Handling rule: *notify the customer; do not retry automatically.*
+   - **Root Cause** diagnoses `INSUFFICIENT_FUNDS` and lists the alternatives it ruled out.
+   - **Resolution** proposes `CUSTOMER_NOTIFICATION`, with numbered steps.
+   - **Audit** records who decided what, in order.
+3. **Pause.** The workflow stops at **Awaiting approval**. Nothing happens automatically.
+4. **Approve → Execute (simulated).** The analyst approves with a comment, then separately runs the simulated execution. The case becomes **Resolved**, and the audit trail shows every step.
+
+**Three scenarios show the range of behaviour:**
+
+| Scenario | What happens | Why it matters |
+|---|---|---|
+| `PAY-10482` R01 insufficient funds | Recommends customer notification, no retry → approve → simulated execution | The routine path is fast and explained |
+| `PAY-10491` Account restriction | **Blocked and escalated** to the risk team; Approve is unavailable | The agent knows when to stop |
+| `PAY-10503` Verified processor timeout | Every retry check passes → recommends retry → approve → simulated execution | Autonomy is granted when it is provably safe |
+| `PAY-10490` Unverified timeout | Same return code as PAY-10503, but **settlement status unknown** → escalated: "a retry could duplicate the payment" | The same symptom with different evidence leads to a different, explained decision |
+
+The demo has 15 exceptions covering R01, R02, R03, R04, R08, R29, duplicates, timeouts and restrictions. **Reset demo** restores them so the scenarios can be replayed.
+
+## 5. How it works
+
+```mermaid
+flowchart TD
+    UI["Operations dashboard<br/>React + TypeScript"] -->|REST /api/v1| API["FastAPI application<br/>(modular monolith)"]
+    API --> ORCH["Payment Orchestrator<br/>LangGraph supervisor"]
+    ORCH --> A1["1 · Investigation<br/>facts"]
+    A1 --> A2["2 · Payment Intelligence<br/>return-code lookup"]
+    A2 --> A3["3 · Risk & Policy<br/>checklist"]
+    A3 --> A4["4 · Root Cause<br/>diagnosis"]
+    A4 --> A5["5 · Resolution<br/>action plan"]
+    A5 --> A6["6 · Audit<br/>record"]
+    A6 --> PAUSE{{"Human approval"}}
+    A1 -. read-only tools .-> MOCK["Mock banking APIs<br/>payments · accounts · balances · transactions · risk"]
+    A3 --> POLICY["Deterministic policy engine<br/>plain Python, not AI"]
+    PAUSE -->|approve| EXEC["Simulated execution<br/>idempotent, policy re-checked"]
+    API --> DB[("PostgreSQL<br/>banking data · cases · agent runs · audit events")]
 ```
 
-The frontend and backend belong to one product and can publish together. Development uses the existing separate frontend and API services for hot reload; these are not independently deployed agents or microservices. For a single-process production launch, FastAPI can also serve the compiled React assets and SPA routes. Swagger documentation is at **`/docs`**, with the complete runtime specification at `/openapi.json`.
+### The agents: one owner for each piece of information
 
-### Agent contracts and responsibilities
+Each agent has its own job, its own instructions, only the inputs that job needs, and a structured (Pydantic-validated) output. Agents point to each other's work instead of repeating it.
 
-Each specialist has its own module in `artifacts/api-server/bankops/agents/`. Shared input state is `InvestigationState`; all specialist outputs are Pydantic models.
-
-| Agent | Output contract | Responsibility |
+| Agent | Owns | Output |
 |---|---|---|
-| Payment Orchestrator | `OrchestratorOutput` | Runs LangGraph, records lifecycle, handles failures, pauses for human approval. It cannot grant financial permissions. |
-| Investigation | `InvestigationOutput` | Uses model-selected, allowlisted read-only tool calls. Mandatory evidence reads ensure payment, customer, account, balances and history are all present. Source paths and retrieval times come from code, not model invention. |
-| Payment Intelligence | `IntelligenceOutput` | Looks up R01/R02/R03/R04/R08/R29 and synthetic processor/reference errors in a static, reviewable reference table. This is not RAG. |
-| Risk & Policy | `RiskOutput` | Retrieves risk signals and produces an AI assessment. Plain-code policy independently evaluates the raw data and grants or denies eligibility. |
-| Root Cause | `RootCauseOutput` | AI classification, confidence, explanation, supporting evidence, alternatives and human-review flag. Confidence is a model assessment, not a calibrated probability. |
-| Resolution | `ResolutionOutput` | AI explains the action permitted by policy. A mismatched model action fails closed. |
-| Audit | `AuditOutput` | AI writes a human-readable summary. It cannot write, change or erase underlying audit events. |
+| Payment Orchestrator | The workflow | Sequences agents, tracks state, handles failures, pauses for approval. **Grants no permissions.** |
+| Investigation | **Facts** | Source-referenced data points from the mock APIs. No interpretation |
+| Payment Intelligence | **Meaning of the return code** | A reference-table lookup (deliberately not AI) |
+| Risk & Policy | **Rules** | A pass/fail checklist, the specific reason for each failure, and the handling rule |
+| Root Cause | **Diagnosis** | Classification, confidence, the evidence that decided it, causes ruled out, open questions |
+| Resolution | **Action plan** | The policy-permitted action, numbered steps with owners, outcomes if approved or rejected |
+| Audit | **Record** | A chronological account of who did what. The underlying audit events are written by application code, not the AI |
 
-`InvestigationState` includes investigation/payment identifiers, payment/account data, transaction history, payment intelligence, risk assessment, root cause, recommendation, approval status, execution result, audit events and current status. State snapshots and agent inputs/outputs are persisted in JSONB. Durable audit records are held separately and returned with each case.
+### Bounded autonomy
 
-### AI integration
+| Action | Autonomy |
+|---|---|
+| Retrieve payment, account, balance and transaction data | Autonomous |
+| Interpret the return code, diagnose the root cause, recommend a resolution | Autonomous |
+| Customer notification, account-correction request, payment retry | **Requires explicit analyst approval, then a separate execution step** |
+| Override a fraud, compliance or restriction block | **Never permitted.** No endpoint exists |
+| Payment reversal | Not implemented |
 
-Uses Replit AI Integrations through the official OpenAI Python SDK (`gpt-5.4-mini`) with the managed base URL and credential injected by Replit. No personal API key is needed. Usage is billed to Replit credits. Structured outputs are parsed and validated by Pydantic. The SDK retries transient failures with backoff; global model concurrency is bounded to three and investigation concurrency to two. Requests have a finite timeout. Failed or refused AI output produces a visible `FAILED` case and no permission to execute; no fabricated fallback findings are substituted.
+## 6. Key product decisions
 
-### Deterministic policy and autonomy
+1. **The AI recommends; code decides.** Permissions come from a deterministic policy engine (`policy.py`). If the AI proposes a different action from the one policy permits, the case **fails closed**. Policy is checked again at approval *and* at execution.
+2. **Not everything should be an agent.** Return-code interpretation is a reviewable lookup table, and balance comparisons, permissions and idempotency are plain code. LLMs are used only where judgement and explanation add value.
+3. **One owner for each piece of information.** Early testing showed agents repeating each other. Giving each agent its own inputs, prompt and output schema made the timeline readable and cut wasted tokens.
+4. **Specific, actionable escalations.** "Escalated" alone is useless to an analyst or auditor. Every escalation names the checks that failed (for example `SETTLEMENT_UNKNOWN`, `TIMEOUT_UNVERIFIED`) and the next step.
+5. **Today's balance is not the balance at presentment.** An R01 return reflects the balance *when the debit was presented*. The system never uses the current balance to argue that a return was wrong. It raises the historical balance as an open question instead.
+6. **Built for safe failure.** Simulated execution can't run twice (idempotency keys plus row locks). Investigations interrupted by a restart or reset fail closed, and late AI responses are discarded.
+7. **Start with a vertical slice.** One rail (ACH), one user (the analyst) and one complete loop (investigate → explain → approve → resolve → audit) before RAG, benchmarks or more payment types.
 
-Rules are maintained in plain code (`policy.py`) and listed as reference records in `policy_rules`. The database rows document the rules; modifying them does not dynamically change the executable policy.
+## 7. How to read this codebase
 
-- Active restriction, fraud or compliance flags block remediation. No override endpoint exists.
-- R01 permits customer notification only; ledger balance does not substitute for available funds.
-- Retry is permitted only for a verified processor timeout with `NOT_SETTLED`, a unique reference, zero prior retries, an active account, sufficient available funds for debits, and no blocking risk signals.
-- Closed/invalid accounts, stopped payments, unauthorized returns and duplicate references cannot be retried unchanged.
-- Data retrieval, code interpretation, diagnosis and recommendation are autonomous.
-- Every available simulated execution requires **two separate human actions**: approval and execution.
-- The API derives approver identity from the fixed demo analyst session, **Morgan Chen**. An identity supplied in an approval body is rejected.
-- Rejected cases are terminal. Restricted/authorization/uncertain cases end in escalation. Investigations pause at awaiting approval, then end in resolved/rejected/escalated/failed as applicable.
-- Reversal is not implemented or exposed; no agent can request or carry one out.
-- Policy is re-evaluated at approval **and** execution using current mock banking records.
+The repo was scaffolded on Replit, so it contains some workspace tooling you can skip. **The product lives in two folders:**
 
-### Idempotency and audit integrity
+```text
+artifacts/
+├── api-server/bankops/        ★ BACKEND: Python, FastAPI, LangGraph
+│   ├── app.py                 API routes: mock banking APIs, investigations, approve/execute, demo reset
+│   ├── policy.py              ★ Deterministic policy engine: checks, escalation reasons, permitted actions
+│   ├── agents/
+│   │   ├── orchestrator.py    LangGraph graph: the order agents run in
+│   │   ├── investigation.py   Facts: calls read-only banking tools
+│   │   ├── intelligence.py    Return-code lookup (not AI)
+│   │   ├── risk.py            Risk signals into the policy checklist
+│   │   ├── root_cause.py      Diagnosis (LLM, own prompt and schema)
+│   │   ├── resolution.py      Action plan (LLM, must match the policy-permitted action)
+│   │   ├── audit.py           Readable record (LLM, cannot write audit events)
+│   │   └── llm.py             Model client, structured outputs, concurrency limits
+│   ├── runtime.py             Runs investigations, persists each agent step, cancellation and reset safety
+│   ├── tools.py               Allowlisted read-only tools the agents use to call the mock APIs
+│   ├── schemas.py             Pydantic contracts for every agent input and output
+│   ├── models.py              Database tables (SQLAlchemy)
+│   ├── service.py             Audit writes, state transitions, API views
+│   ├── seed.py                The 15 synthetic exceptions and their accounts
+│   └── reference.py           ACH return-code reference table
+├── api-server/tests/          ★ 49 pytest tests (LLM stubbed, no AI cost)
+└── bankops/src/               ★ FRONTEND: React + TypeScript dashboard
+    ├── pages/queue.tsx        Exception queue, counts, Reset demo
+    └── pages/case.tsx         Case page: agent timeline, evidence, approval, audit trail
 
-`POST /api/v1/resolutions/{id}/execute` requires an `idempotency_key`. A PostgreSQL row lock serializes competing calls to the same resolution; status, key, simulated outcome and audit event commit in one transaction. Repeating the original key returns the same result without another execution event. Another key for an already executed resolution returns 409. Keys are unique across resolutions.
+lib/api-spec/openapi.yaml      API contract; the frontend's typed client is generated from it
+lib/api-client-react/          Generated API hooks (don't edit by hand)
+```
 
-Application code appends audit events for investigation creation, state changes, agent start/completion/failure, policy decisions, human decisions and execution. During a case's lifetime there is no update/delete audit API, and SQLAlchemy model guards reject ORM updates/deletes to audit events. The explicitly confirmed **Reset demo** operation is the one intentional exception: it clears all demo case history so scenarios can be replayed. This is application-level append-only enforcement between resets, **not a tamper-proof external ledger or a claim that a database administrator cannot edit data**.
+**Suggested reading order:** this README → `policy.py` (the rules) → `agents/orchestrator.py` (the flow) → one agent, such as `agents/root_cause.py` (an agent's contract) → `runtime.py` (how runs are persisted and made safe) → `tests/test_bankops.py` (what is guaranteed) → `pages/case.tsx` (what the analyst sees).
 
-On restart, interrupted running investigations are marked `FAILED` with a recovery event, never automatically executed. This demo uses in-process background work, not a durable distributed job queue.
+**Safe to ignore (Replit scaffold, not used by the product):** `artifacts/api-server/src/` (an unused Express template), `lib/db/` (an unused Drizzle setup), `lib/api-zod/`, `artifacts/mockup-sandbox/`, `scripts/`, and the `.replit`, `.replitignore` and `.agents/` files.
 
-## Data model
+More technical depth (API endpoints, data model, idempotency, environment variables) is in [`docs/TECHNICAL.md`](docs/TECHNICAL.md).
 
-PostgreSQL via SQLAlchemy:
+## 8. What testing uncovered
 
-`customers`, `accounts`, `payments`, `transactions`, `risk_signals`, `investigations`, `agent_runs`, `findings`, `resolutions`, `approvals`, `audit_events`, `policy_rules`.
+Hands-on testing of the agents found real product issues. Each was fixed and covered with automated tests:
 
-Startup idempotently seeds 10 synthetic customers/accounts, five history entries per account, three risk signals, 15 payment exceptions and the policy reference. Monetary amounts use SQL numeric columns. Only last-four account identifiers are stored and shown.
+| What I saw | Root cause | Fix |
+|---|---|---|
+| "Reset demo" failed intermittently | A safety lock was held during slow AI calls, so reset waited minutes behind running investigations, and investigations ran one at a time | Lock only the short database writes. Reset cancels in-flight work, and a reset counter discards late writes. Reset now takes under 0.1 seconds in tests |
+| PAY-10490 escalated without saying why | The policy engine recorded a generic reason | Specific reason codes for every failed check (`SETTLEMENT_UNKNOWN`, `TIMEOUT_UNVERIFIED`, named risk signals) plus a "Why this was escalated" panel |
+| Agents repeated the same findings | Every agent saw the whole case and had the same instructions | One owner per piece of information, minimal inputs per agent, and a test that fails if any 8+ word sentence repeats across agents |
+| A case page crashed after an agent output change | Stored outputs in the old format lacked the new fields | Validate stored outputs by shape, default missing lists, and version the outputs |
+| Normal cases showed "1 check failed" | Return-code guidance was counted as a failed check | Separated **eligibility checks** from **handling rules** |
+| PAY-10489 contradicted itself | The R01 explanation used *today's* $39,600 balance | Never treat the current balance as the balance at presentment. Flag it as an open question |
 
-## API
+## 9. Running it
 
-Mock banking and operations endpoints under `/api/v1`:
+**Quickest:** open the project on Replit, run the **API Server** and **BankOps AI** workflows, and open the preview. API docs are at `/docs`.
 
-- `GET /payments`, `GET /payments/{id}`, `GET /payments/{id}/status`
-- `GET /accounts/{id}`, `GET /accounts/{id}/balance`
-- `GET /accounts/{id}/transactions`, `GET /accounts/{id}/risk-signals`
-- `GET /accounts/{id}/customer`
-- `GET /dashboard`
-- `POST /demo/reset` with `{"confirm":true}` after confirming in the dashboard. Cancels active and queued investigations, deletes every investigation, run, finding, resolution, approval and audit event, then restores the original seeded payment details and sets every payment to `OPEN`. It preserves synthetic customers, accounts, transactions and risk signals. A reset generation prevents any late model response from writing into the fresh demo.
-- `POST /investigations` with `{"payment_id":"PAY-10482"}`
-- `POST /investigations/batch` to investigate all open cases
-- `GET /investigations/{id}`, `/timeline`, `/audit`
-- `POST /investigations/{id}/recommendations` to review a pending, policy-permitted recommendation
-- `POST /resolutions/{id}/approve` with `{"approved":true,"comment":"Reviewed synthetic evidence"}`
-- `POST /resolutions/{id}/execute` with `{"idempotency_key":"a-stable-unique-key"}`
-
-Specialists retrieve banking information through allowlisted tool functions calling these mock endpoints using HTTPX's in-process ASGI transport. Specialist modules have no SQLAlchemy imports or database access; the orchestrator's surrounding application services own persistence. Up to two investigations run concurrently; the task registry includes individual runs and the batch coordinator. A short database-write lock coordinates reset with persistence and is never held across model calls.
-
-## Run locally / in Replit
-
-Requirements: Node.js/pnpm, Python 3.12 with `uv`, and PostgreSQL.
-
-Environment:
-
-- `DATABASE_URL`: managed PostgreSQL connection, supplied through Secrets.
-- `AI_INTEGRATIONS_OPENAI_BASE_URL` and `AI_INTEGRATIONS_OPENAI_API_KEY`: provisioned by Replit AI Integrations; do not commit values.
-- API `PORT` and frontend `PORT`/`BASE_PATH` are supplied by the Replit managed workflows.
-
-From the repository root:
+**Locally** (needs Python 3.12 with `uv`, Node with `pnpm`, and PostgreSQL):
 
 ```sh
 pnpm install
 uv sync --frozen
-# Prepare a NEW DEVELOPMENT database only:
-uv run python artifacts/api-server/init_db.py
+uv run python artifacts/api-server/init_db.py        # new development database only
+PORT=8080 uv run python artifacts/api-server/run.py  # API
+PORT=5173 BASE_PATH=/ pnpm --filter @workspace/bankops run dev   # dashboard
 ```
 
-In Replit, run the configured **API Server** and **BankOps AI** workflows. Do not create duplicate servers.
+Environment variables: `DATABASE_URL`, plus an OpenAI-compatible endpoint in `AI_INTEGRATIONS_OPENAI_BASE_URL` and `AI_INTEGRATIONS_OPENAI_API_KEY`, which Replit provides automatically. **Never commit these values.** Locally, the frontend expects a same-origin proxy that sends `/api` and `/docs` to FastAPI; see [`docs/TECHNICAL.md`](docs/TECHNICAL.md).
 
-Outside Replit, start these in separate terminals:
+**Tests:** `uv run pytest` runs in a temporary database schema with stubbed AI responses, so it costs nothing and never touches demo data.
 
-```sh
-PORT=8080 uv run python artifacts/api-server/run.py
-PORT=5173 BASE_PATH=/ pnpm --filter @workspace/bankops run dev
-```
+## 10. Status, roadmap and limitations
 
-Development requires a same-origin reverse proxy routing `/api`, `/docs`, `/openapi.json` and `/redoc` to FastAPI, and other paths to Vite. Replit supplies that proxy.
+**Milestone 1 (this repo): complete.** End-to-end ACH exception handling with six specialist agents, a deterministic policy engine, human approval, idempotent simulated execution, an append-only audit trail, a resettable demo and 49 automated tests.
 
-For a single-process launch, compile the frontend, then run FastAPI:
+**Next:**
+- **Milestone 2:** a RAG knowledge base (ACH rules and synthetic resolution playbooks, using pgvector) with citations in agent output
+- **Evaluation:** a benchmark of 1,000 synthetic exceptions with an answer key, measuring root-cause accuracy, recommendation accuracy, escalation precision and unsafe-action rate (target: zero)
+- **Observability:** token usage, latency and tool-call tracing for each agent
+- **Production readiness:** authentication and role-based access with separation of duties, a durable job queue, and cloud deployment
 
-```sh
-PORT=5173 BASE_PATH=/ pnpm --filter @workspace/bankops run build
-PORT=8080 uv run python artifacts/api-server/run.py
-```
+**Limitations (deliberate for a demo):** the analyst identity is a fixed demo session, not real authentication. Confidence scores are model assessments, not calibrated probabilities. The audit trail is append-only at the application level, not a tamper-proof ledger. This is not production banking software, so don't load real customer data into it.
 
-Open the FastAPI origin for the built dashboard and `/docs`. Apply schema changes explicitly in development; Replit Publish handles the managed production schema. Startup performs data seeding, **not schema migrations**.
+---
 
-Type/syntax checks:
-
-```sh
-pnpm --filter @workspace/bankops run typecheck
-uv run python -m compileall -q artifacts/api-server/bankops
-```
-
-## Running tests
-
-Run the backend regression suite with:
-
-```sh
-uv run pytest
-```
-
-Tests create a temporary, uniquely named PostgreSQL schema and drop it afterward; they do not use or reset the demo's live data. Agent model responses and tool selection are stubbed, so the test suite never calls the real LLM or incurs AI usage. Slow-model tests cover prompt cancellation of single and batch investigations, rejection of late writes, and two investigations running concurrently. `DATABASE_URL` must point to a PostgreSQL database where the test user can create and drop schemas.
-
-## Deliberate demo limitations
-
-This is not a production bank operations system. The analyst is fixed and shared, not authenticated; anyone with access to the demo can act as that demo analyst. Do not upload real banking/customer data or expose it as a real operations service. Production would require real identity/RBAC, authorization on every endpoint, durable jobs, institutional policy review, monitored connectors, calibrated model evaluations, immutable audit infrastructure and regulatory/security assessment. None of those are implied by this portfolio demo.
+*Built by Ragini Bhuyan, Product Manager (financial services and data platforms). Product strategy, specification, testing and iteration by me; implementation with AI coding tools (Replit Agent and Claude).*
