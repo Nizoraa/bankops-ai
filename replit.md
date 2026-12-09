@@ -11,7 +11,7 @@ Synthetic ACH exception investigations for a portfolio demonstration. No real cu
 - Python syntax check: `uv run python -m compileall -q artifacts/api-server/bankops`.
 - Development schema initialization only: `uv run python artifacts/api-server/init_db.py`.
 - Contract codegen: `pnpm --filter @workspace/api-spec run codegen`.
-- See `README.md` for the architecture and guided demo.
+- See `README.md` for the product overview and `docs/TECHNICAL.md` for architecture and the guided demo.
 
 ## Architecture decisions
 
